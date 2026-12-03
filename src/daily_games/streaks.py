@@ -2,9 +2,11 @@
 
 import json
 import sqlite3
-from datetime import date, timedelta
+from collections.abc import Set
+from datetime import date, datetime, timedelta
 
-from .models import Game
+from .calendar import active_day
+from .models import Game, ServerConfig
 from .rotation import Rotation
 
 STREAK_DIGITS = ("0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣")
@@ -27,25 +29,39 @@ def streak_reactions(length: int) -> list[str]:
 
 
 def streak_lengths(
-    days: set[date], as_of: date, rotation: Rotation | None = None, game: Game | None = None
+    days: set[date],
+    as_of: date,
+    rotation: Rotation | None = None,
+    game: Game | None = None,
+    *,
+    paused_days: Set[date] = frozenset(),
 ) -> dict[str, int]:
     """Keep yesterday's run current while today's competition is still open."""
     relevant = sorted(day for day in days if day <= as_of)
+    pauses = sorted(paused_days)
     best = run = 0
     previous = None
+
+    def scheduled(start: date, end: date) -> bool:
+        return start <= end and (
+            rotation is None or game is None or rotation.includes_between(game, start, end)
+        )
 
     def missed(after: date, before: date) -> bool:
         if (before - after).days <= 1:
             return False
-        if rotation is None or game is None:
-            return True
-        return rotation.includes_between(
-            game, after + timedelta(days=1), before - timedelta(days=1)
-        )
+        start, end = after + timedelta(days=1), before - timedelta(days=1)
+        for pause in pauses:
+            if pause < start:
+                continue
+            if pause > end:
+                break
+            if scheduled(start, pause - timedelta(days=1)):
+                return True
+            start = pause + timedelta(days=1)
+        return scheduled(start, end)
 
     for day in relevant:
-        if day == previous:
-            continue
         run = run + 1 if previous and not missed(previous, day) else 1
         best = max(best, run)
         previous = day
@@ -54,7 +70,11 @@ def streak_lengths(
 
 
 def streak_summaries(
-    snapshots: list[dict], as_of: date, rotation: Rotation | None = None
+    snapshots: list[dict],
+    as_of: date,
+    rotation: Rotation | None = None,
+    *,
+    paused_days: Set[date] = frozenset(),
 ) -> dict[int, dict[str, dict[str, int]]]:
     """Summarize combined and per-game days from immutable or provisional boards."""
     days: dict[int, dict[str, set[date]]] = {}
@@ -71,12 +91,33 @@ def streak_summaries(
     return {
         user_id: {
             key: streak_lengths(
-                player.get(key, set()), as_of, rotation, None if key == "all" else Game(key)
+                player.get(key, set()),
+                as_of,
+                rotation,
+                None if key == "all" else Game(key),
+                paused_days=paused_days,
             )
             for key in ("all", *(game.value for game in Game))
         }
         for user_id, player in days.items()
     }
+
+
+def streak_pause_days(db: sqlite3.Connection, config: ServerConfig, through: date) -> set[date]:
+    """Resolve stored outages into the competition's local dates."""
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='streak_outages'"
+    ).fetchone():
+        return set()
+    pauses = set()
+    for offline, online in db.execute("SELECT offline_at, online_at FROM streak_outages"):
+        start = max(config.started_day, active_day(datetime.fromisoformat(offline), config))
+        last_offline = datetime.fromisoformat(online) - timedelta(microseconds=1)
+        end = min(through, active_day(last_offline, config))
+        pauses.update(
+            date.fromordinal(day) for day in range(start.toordinal(), end.toordinal() + 1)
+        )
+    return pauses
 
 
 def completed_day_anchor(day: date) -> date:

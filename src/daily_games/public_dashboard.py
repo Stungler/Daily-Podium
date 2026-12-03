@@ -28,6 +28,7 @@ from .streaks import (
     completed_day_anchor,
     row_streak,
     server_streak_snapshots,
+    streak_pause_days,
     streak_summaries,
 )
 
@@ -217,7 +218,9 @@ def public_data(
             streak_boards.append(snapshot)
         anchor = selected_day if selected_day >= today else completed_day_anchor(selected_day)
         rotation = Rotation(db, cfg.guild_id)
-        summaries = streak_summaries(streak_boards, anchor, rotation)
+        summaries = streak_summaries(
+            streak_boards, anchor, rotation, paused_days=streak_pause_days(db, cfg, selected_day)
+        )
         period_board = None
         if period != "day":
             start = period_start(selected_day, period)

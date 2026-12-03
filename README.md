@@ -197,6 +197,9 @@ They also show current and best participation streaks for all games combined and
 each game. One accepted result, including a recorded failure, counts once for its
 competition date; missing a closed day breaks the run. A streak played yesterday
 remains current while today's competition is open. Voided results do not count.
+When the bot reconnects after at least 24 hours offline, any competition date
+overlapping the outage is excused for streaks. Accepted results on those dates
+still count. The bot saves outages in SQLite so the pauses survive restarts.
 Each newly accepted single-game Share message gets ✅, 🔥, and one streak marker:
 1️⃣–9️⃣ show the exact length, 🔟 means 10–24, 💎 means 25–49, 🏆 means 50–99,
 and 💯 means 100 or more. There is no extra reply. If one message contains results

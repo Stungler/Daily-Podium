@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from .models import Game, ServerConfig, Submission
@@ -110,6 +110,14 @@ class Store:
                 day TEXT PRIMARY KEY,
                 route TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS bot_availability (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                last_online TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS streak_outages (
+                offline_at TEXT PRIMARY KEY,
+                online_at TEXT NOT NULL CHECK(online_at > offline_at)
+            );
             CREATE TABLE IF NOT EXISTS audit (
                 id INTEGER PRIMARY KEY,
                 guild_id INTEGER NOT NULL,
@@ -151,10 +159,31 @@ class Store:
             self.db.execute("ALTER TABLE submissions ADD COLUMN elapsed_seconds INTEGER")
         self.db.execute("INSERT OR IGNORE INTO schema_version VALUES (7)")
         self.db.execute("INSERT OR IGNORE INTO schema_version VALUES (8)")
+        self.db.execute("INSERT OR IGNORE INTO schema_version VALUES (9)")
         self.db.commit()
 
     def close(self):
         self.db.close()
+
+    def record_bot_online(self, now: datetime) -> None:
+        """Save the last connected time and persist any long outage on reconnection."""
+        now = now.astimezone(UTC)
+        with self.db:
+            row = self.db.execute("SELECT last_online FROM bot_availability WHERE id=1").fetchone()
+            if row is not None:
+                last_online = datetime.fromisoformat(row[0])
+                if now <= last_online:
+                    return
+                if now - last_online >= timedelta(days=1):
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO streak_outages(offline_at,online_at) VALUES (?,?)",
+                        (row[0], now.isoformat()),
+                    )
+            self.db.execute(
+                "INSERT INTO bot_availability VALUES (1, ?) "
+                "ON CONFLICT(id) DO UPDATE SET last_online=excluded.last_online",
+                (now.isoformat(),),
+            )
 
     @staticmethod
     def _config(row: sqlite3.Row) -> ServerConfig:

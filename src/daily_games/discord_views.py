@@ -1,6 +1,7 @@
 """Compact Discord views and summaries derived from immutable daily snapshots."""
 
 import unicodedata
+from collections.abc import Set
 from datetime import date
 
 import discord
@@ -233,6 +234,8 @@ def player_stats_snapshot(
     user_id: int,
     as_of: date | None = None,
     rotation: Rotation | None = None,
+    *,
+    paused_days: Set[date] = frozenset(),
 ) -> dict:
     """Summarize one player's finalized results in one Discord server."""
     games = {
@@ -288,7 +291,9 @@ def player_stats_snapshot(
         if snapshots
         else date.min
     )
-    streaks = streak_summaries(snapshots, anchor, rotation).get(user_id, {})
+    streaks = streak_summaries(snapshots, anchor, rotation, paused_days=paused_days).get(
+        user_id, {}
+    )
     result["streak"] = streaks.get("all", {"current": 0, "best": 0})
     for game in Game:
         games[game.value]["streak"] = streaks.get(game.value, {"current": 0, "best": 0})

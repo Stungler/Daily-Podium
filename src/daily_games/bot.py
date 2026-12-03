@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import sqlite3
 from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -44,7 +45,7 @@ from .public_links import leaderboard_links
 from .rotation import validate_lineup
 from .service import accept_result, requested_day
 from .storage import Store
-from .streaks import streak_lengths, streak_reactions
+from .streaks import streak_lengths, streak_pause_days, streak_reactions
 from .timeguessr import current_daily_puzzle, next_reset
 from .wiki_daily import fetch_route
 
@@ -423,6 +424,7 @@ class DailyGamesBot(commands.Bot):
         self.dev_guild_id = dev_guild_id
         self.guild_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.needs_recovery = {cfg.guild_id for cfg in store.configs()}
+        self.gateway_connected = False
         self.tree.on_error = self.on_app_command_error
         database = store.db.execute("PRAGMA database_list").fetchone()[2]
         self.health = HealthReporter(Path(database)) if database else None
@@ -491,7 +493,7 @@ class DailyGamesBot(commands.Bot):
         await super().close()
 
     async def on_ready(self):
-        self.report_health(gateway="connected", gateway_at=datetime.now(UTC).isoformat())
+        self.record_gateway_connection()
         log.info(
             "Connected as %s (%s); %s configured servers",
             self.user,
@@ -507,12 +509,25 @@ class DailyGamesBot(commands.Bot):
         await self.recover_all()
 
     async def on_disconnect(self):
+        self.gateway_connected = False
         self.report_health(gateway="disconnected")
         self.needs_recovery.update(cfg.guild_id for cfg in self.store.configs())
 
     async def on_resumed(self):
-        self.report_health(gateway="connected", gateway_at=datetime.now(UTC).isoformat())
+        self.record_gateway_connection()
         await self.recover_all()
+
+    def record_gateway_connection(self):
+        now = datetime.now(UTC)
+        self.gateway_connected = True
+        self.record_bot_online(now)
+        self.report_health(gateway="connected", gateway_at=now.isoformat())
+
+    def record_bot_online(self, now: datetime):
+        try:
+            self.store.record_bot_online(now)
+        except sqlite3.Error:
+            log.warning("Could not save bot availability", exc_info=True)
 
     async def recover_all(self):
         for cfg in self.store.configs():
@@ -678,7 +693,13 @@ class DailyGamesBot(commands.Bot):
                 day = active_day(message.created_at, cfg)
                 (game,) = accepted_games
                 days = self.store.player_game_days(cfg.guild_id, message.author.id, game, day)
-                streak = streak_lengths(days, day, self.store.rotation(cfg.guild_id), game)
+                streak = streak_lengths(
+                    days,
+                    day,
+                    self.store.rotation(cfg.guild_id),
+                    game,
+                    paused_days=streak_pause_days(self.store.db, cfg, day),
+                )
                 markers = streak_reactions(streak["current"])
             else:
                 # Several games can share a message. One set of reaction icons cannot
@@ -755,6 +776,8 @@ class DailyGamesBot(commands.Bot):
     @tasks.loop(seconds=30, reconnect=True)
     async def daily_tick(self):
         now = datetime.now(UTC)
+        if self.gateway_connected and self.is_ready():
+            self.record_bot_online(now)
         errors = 0
         for cfg in self.store.configs():
             if not self.get_guild(cfg.guild_id):
@@ -1622,7 +1645,8 @@ class CompetitionCommands(commands.Cog):
             game: self.bot.store.player_game_days(cfg.guild_id, interaction.user.id, game, today)
             for game in Game
         }
-        overall = streak_lengths(set().union(*game_days.values()), today)
+        paused_days = streak_pause_days(self.bot.store.db, cfg, today)
+        overall = streak_lengths(set().union(*game_days.values()), today, paused_days=paused_days)
         deadline = int(closes_at(today, cfg).timestamp())
         embed = discord.Embed(
             title=f"{phrase(language, 'Your games', 'Deine Spiele')} · {today}",
@@ -1648,7 +1672,7 @@ class CompetitionCommands(commands.Cog):
                 else phrase(language, "— Missing", "— Fehlt")
                 + f" · [{phrase(language, 'Play daily', 'Tagesrätsel spielen')}]({GAME_URLS[game]})"
             )
-            streak = streak_lengths(game_days[game], today, rotation, game)
+            streak = streak_lengths(game_days[game], today, rotation, game, paused_days=paused_days)
             embed.add_field(
                 name=GAME_TITLES[game],
                 value=phrase(
@@ -2167,11 +2191,13 @@ class CompetitionCommands(commands.Cog):
         cfg = self.config(ctx)
         target = member or ctx.author
         snapshots = self.bot.store.finalized_snapshots(cfg.guild_id, cfg.started_day, date.max)
+        today = active_day(datetime.now(UTC), cfg)
         stats = player_stats_snapshot(
             snapshots,
             target.id,
-            active_day(datetime.now(UTC), cfg),
+            today,
             self.bot.store.rotation(cfg.guild_id),
+            paused_days=streak_pause_days(self.bot.store.db, cfg, today),
         )
         await ctx.send(embed=player_stats_embed(stats, target.display_name, cfg.language))
 

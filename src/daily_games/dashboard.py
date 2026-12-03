@@ -22,7 +22,13 @@ from .periods import period_snapshot, period_start
 from .presentation import game_snapshot, make_snapshot
 from .rotation import Rotation
 from .service import requested_day
-from .streaks import completed_day_anchor, row_streak, server_streak_snapshots, streak_summaries
+from .streaks import (
+    completed_day_anchor,
+    row_streak,
+    server_streak_snapshots,
+    streak_pause_days,
+    streak_summaries,
+)
 
 STATIC = Path(__file__).with_name("dashboard_static")
 logger = logging.getLogger(__name__)
@@ -305,7 +311,9 @@ def read_data(
         if not saved_board:
             streak_boards.append(full_snapshot)
         anchor = selected_day if selected_day >= today else completed_day_anchor(selected_day)
-        summaries = streak_summaries(streak_boards, anchor, rotation)
+        summaries = streak_summaries(
+            streak_boards, anchor, rotation, paused_days=streak_pause_days(db, cfg, selected_day)
+        )
         period_board = None
         if period != "day":
             saved_days = db.execute(
