@@ -1,9 +1,11 @@
+import errno
 import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import discord
 import pytest
 
@@ -136,6 +138,34 @@ async def test_ingestion_records_before_reacting(bot, store, config, message_tim
     assert [call.args[0] for call in message.add_reaction.await_args_list] == ["✅", "🔥", "1️⃣"]
     message.edit.assert_awaited_once_with(suppress=True)
     message.reply.assert_not_awaited()
+
+
+@pytest.mark.parametrize("repost", [False, True], ids=["new-result", "duplicate-result"])
+async def test_discord_connection_failure_does_not_report_save_error(
+    bot, store, config, message_time, repost
+):
+    original = incoming(config, message_time)
+    bot.process_commands = AsyncMock()
+    message = original
+    if repost:
+        await bot.on_message(original)
+        message = incoming(config, message_time, message_id=778)
+    message.add_reaction.side_effect = aiohttp.ClientConnectorError(
+        SimpleNamespace(host="discord.com", port=443, ssl=True),
+        OSError(errno.EHOSTUNREACH, "No route to host"),
+    )
+
+    await bot.on_message(message)
+
+    assert [row.message_id for row in store.results(config.guild_id, date(2026, 11, 13))] == [
+        original.id
+    ]
+    assert store.cursor(config.guild_id) == message.id
+    assert config.guild_id not in bot.needs_recovery
+    if repost:
+        assert "already submitted" in message.reply.await_args.args[0]
+    else:
+        message.reply.assert_not_awaited()
 
 
 async def test_german_server_translates_invalid_share_feedback(bot, config, message_time):

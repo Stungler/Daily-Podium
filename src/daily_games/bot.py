@@ -9,6 +9,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -50,6 +51,7 @@ from .timeguessr import current_daily_puzzle, next_reset
 from .wiki_daily import fetch_route
 
 log = logging.getLogger(__name__)
+DISCORD_FEEDBACK_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)
 ScoringMode = Literal["players_beaten", "placement"]
 ResultMode = Literal["channel", "thread"]
 Language = Literal["en", "de"]
@@ -609,7 +611,7 @@ class DailyGamesBot(commands.Bot):
                                 mention_author=False,
                                 allowed_mentions=discord.AllowedMentions.none(),
                             )
-                        except discord.HTTPException:
+                        except DISCORD_FEEDBACK_ERRORS:
                             log.warning("Could not redirect result in server %s", cfg.guild_id)
                     return
         else:
@@ -637,22 +639,25 @@ class DailyGamesBot(commands.Bot):
                             mention_author=False,
                             allowed_mentions=discord.AllowedMentions.none(),
                         )
-                    except discord.HTTPException:
+                    except DISCORD_FEEDBACK_ERRORS:
                         log.warning("Could not redirect result in server %s", cfg.guild_id)
                 return
         if message.edited_at is not None:
             # History exposes only the edited content, so we cannot reconstruct the
             # original submission or establish whether its score changed after cutoff.
             if feedback:
-                await message.reply(
-                    phrase(
-                        cfg.language,
-                        "Edited results are not imported. Paste a fresh Share result instead.",
-                        "Bearbeitete Ergebnisse werden nicht importiert. "
-                        "Poste einen neuen Teilen-Text.",
-                    ),
-                    mention_author=False,
-                )
+                try:
+                    await message.reply(
+                        phrase(
+                            cfg.language,
+                            "Edited results are not imported. Paste a fresh Share result instead.",
+                            "Bearbeitete Ergebnisse werden nicht importiert. "
+                            "Poste einen neuen Teilen-Text.",
+                        ),
+                        mention_author=False,
+                    )
+                except DISCORD_FEEDBACK_ERRORS:
+                    log.warning("Could not reply to edited result in server %s", cfg.guild_id)
             return
         accepted, rejected = [], []
         accepted_games = set()
@@ -686,8 +691,8 @@ class DailyGamesBot(commands.Bot):
         try:
             await message.add_reaction("✅" if accepted else "⚠️")
             acknowledged = True
-        except discord.HTTPException:
-            log.warning("Could not acknowledge result in server %s", cfg.guild_id)
+        except DISCORD_FEEDBACK_ERRORS as exc:
+            log.warning("Could not acknowledge result in server %s: %s", cfg.guild_id, exc)
         if accepted and acknowledged:
             if len(accepted_games) == 1:
                 day = active_day(message.created_at, cfg)
@@ -708,7 +713,7 @@ class DailyGamesBot(commands.Bot):
             for emoji in markers:
                 try:
                     await message.add_reaction(emoji)
-                except discord.HTTPException:
+                except DISCORD_FEEDBACK_ERRORS:
                     log.warning("Could not add streak reaction in server %s", cfg.guild_id)
                     break
         # A Share message can contain a game URL. Suppress its preview without
@@ -721,7 +726,7 @@ class DailyGamesBot(commands.Bot):
                     mention_author=False,
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
-            except discord.HTTPException:
+            except DISCORD_FEEDBACK_ERRORS:
                 log.warning("Could not send result feedback in server %s", cfg.guild_id)
 
     async def suppress_result_preview(self, message: discord.Message, cfg: ServerConfig):
@@ -731,7 +736,7 @@ class DailyGamesBot(commands.Bot):
         ):
             try:
                 await message.edit(suppress=True)
-            except discord.HTTPException:
+            except DISCORD_FEEDBACK_ERRORS:
                 log.warning("Could not suppress result link preview in server %s", cfg.guild_id)
 
     async def on_message(self, message: discord.Message):
@@ -759,15 +764,18 @@ class DailyGamesBot(commands.Bot):
                 except Exception:
                     self.needs_recovery.add(cfg.guild_id)
                     log.exception("Submission processing failed for server %s", cfg.guild_id)
-                    await message.reply(
-                        phrase(
-                            cfg.language,
-                            "Could not save this result. Please try again shortly.",
-                            "Ergebnis konnte nicht gespeichert werden. "
-                            "Versuche es gleich noch einmal.",
-                        ),
-                        mention_author=False,
-                    )
+                    try:
+                        await message.reply(
+                            phrase(
+                                cfg.language,
+                                "Could not save this result. Please try again shortly.",
+                                "Ergebnis konnte nicht gespeichert werden. "
+                                "Versuche es gleich noch einmal.",
+                            ),
+                            mention_author=False,
+                        )
+                    except DISCORD_FEEDBACK_ERRORS:
+                        log.warning("Could not send save error in server %s", cfg.guild_id)
         await self.process_commands(message)
 
     async def recover_locked_before(self, cfg: ServerConfig, current: discord.Message):
