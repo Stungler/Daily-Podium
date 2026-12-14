@@ -90,8 +90,8 @@ def test_stats_count_ties_failures_and_solved_zero(config):
     assert "avg 20,000.0" in embed.fields[0].value
     assert "best 40,000" in embed.fields[0].value
     assert "best 2 guesses" in embed.fields[2].value
-    assert stats["streak"] == {"current": 0, "best": 3}
-    assert stats["games"]["metazooa"]["streak"] == {"current": 0, "best": 3}
+    assert stats["streak"] == {"current": 1, "best": 1}
+    assert stats["games"]["metazooa"]["streak"] == {"current": 1, "best": 1}
     assert len(embed) < 6000
 
 

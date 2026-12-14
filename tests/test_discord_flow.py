@@ -16,6 +16,7 @@ from daily_games.bot import (
     board_embeds,
     status_embed,
 )
+from daily_games.discord_views import DailyPanel
 from daily_games.models import Game, ParsedResult
 from daily_games.presentation import make_snapshot
 from daily_games.service import accept_result
@@ -101,6 +102,10 @@ async def test_startup_syncs_only_the_configured_scope(bot, monkeypatch, guild_i
         sync.assert_awaited_once_with()
     assert sync.await_count == 1
     start.assert_called_once_with()
+    assert {item.custom_id for item in bot.persistent_views[0].children} == {
+        "daily-podium:submit-result",
+        "daily-podium:my-dashboard",
+    }
 
 
 @pytest.mark.parametrize(
@@ -168,6 +173,54 @@ async def test_discord_connection_failure_does_not_report_save_error(
         message.reply.assert_not_awaited()
 
 
+async def test_panel_form_validates_and_records_results_privately(bot, store, config, message_time):
+    day = date(2026, 11, 13)
+    panel_id = 777
+    store.set_result_mode(config.guild_id, day, "panel", actor_id=1)
+    store.plan_prompt(config.guild_id, day, config.input_channel_id)
+    store.mark_prompt_posted(config.guild_id, day, panel_id)
+    bot.get_channel = MagicMock(return_value=channel_mock(config.guild_id))
+    button = SimpleNamespace(
+        guild_id=config.guild_id,
+        channel_id=config.input_channel_id,
+        message=SimpleNamespace(id=panel_id),
+        created_at=message_time,
+        response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock()),
+    )
+    await DailyPanel(bot).submit_result.callback(button)
+    form = button.response.send_modal.await_args.args[0]
+    assert form.to_dict()["components"][0]["label"] == "Share text"
+
+    def submission(interaction_id, when=message_time):
+        return SimpleNamespace(
+            id=interaction_id,
+            user=SimpleNamespace(id=7, display_name="Player"),
+            guild_id=config.guild_id,
+            channel_id=config.input_channel_id,
+            created_at=when,
+            response=SimpleNamespace(defer=AsyncMock()),
+            edit_original_response=AsyncMock(),
+        )
+
+    first = submission(801)
+    form.share._value = TIMEGUESSR
+    await form.on_submit(first)
+    first.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    assert "✅ TimeGuessr" in first.edit_original_response.await_args.kwargs["content"]
+    assert store.cursor(config.guild_id) is None
+
+    duplicate = submission(802)
+    await form.on_submit(duplicate)
+    assert "already submitted" in duplicate.edit_original_response.await_args.kwargs["content"]
+
+    late = submission(803, message_time + timedelta(days=1))
+    form.share._value = TIMEGUESSR.replace("#1262", "#1263")
+    await form.on_submit(late)
+    assert "closed" in late.edit_original_response.await_args.kwargs["content"]
+    assert [row.message_id for row in store.results(config.guild_id, day)] == [801]
+    assert store.results(config.guild_id, day + timedelta(days=1)) == []
+
+
 async def test_german_server_translates_invalid_share_feedback(bot, config, message_time):
     german = replace(config, language="de")
     message = incoming(german, message_time, TIMEGUESSR.replace("18,419", "50,001"))
@@ -228,7 +281,7 @@ async def test_duplicate_warns_without_replacing(bot, store, config, message_tim
     assert store.results(config.guild_id, date(2026, 11, 13))[0].score == 18419
 
 
-async def test_next_day_result_advances_only_its_game_streak(bot, store, config, message_time):
+async def test_reactions_advance_only_when_playing_in_a_new_week(bot, config, message_time):
     first = incoming(config, message_time)
     second = incoming(
         config,
@@ -236,9 +289,17 @@ async def test_next_day_result_advances_only_its_game_streak(bot, store, config,
         TIMEGUESSR.replace("#1262", "#1263"),
         778,
     )
+    monday = incoming(
+        config,
+        message_time + timedelta(days=3),
+        TIMEGUESSR.replace("#1262", "#1265"),
+        779,
+    )
     await bot.ingest(first, config, feedback=True)
     await bot.ingest(second, config, feedback=True)
-    assert [call.args[0] for call in second.add_reaction.await_args_list] == ["✅", "🔥", "2️⃣"]
+    await bot.ingest(monday, config, feedback=True)
+    assert [call.args[0] for call in second.add_reaction.await_args_list] == ["✅", "🔥", "1️⃣"]
+    assert [call.args[0] for call in monday.add_reaction.await_args_list] == ["✅", "🔥", "2️⃣"]
     second.reply.assert_not_awaited()
 
 

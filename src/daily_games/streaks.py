@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 
 from .calendar import active_day
 from .models import Game, ServerConfig
+from .periods import period_start
 from .rotation import Rotation
 
 STREAK_DIGITS = ("0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣")
@@ -36,36 +37,29 @@ def streak_lengths(
     *,
     paused_days: Set[date] = frozenset(),
 ) -> dict[str, int]:
-    """Keep yesterday's run current while today's competition is still open."""
-    relevant = sorted(day for day in days if day <= as_of)
-    pauses = sorted(paused_days)
+    """Count played weeks, keeping the streak open until the current week closes."""
+    weeks = sorted({period_start(day, "week") for day in days if day <= as_of})
+    current_week = period_start(as_of, "week")
+    week_length = timedelta(weeks=1)
     best = run = 0
     previous = None
 
-    def scheduled(start: date, end: date) -> bool:
-        return start <= end and (
-            rotation is None or game is None or rotation.includes_between(game, start, end)
-        )
-
     def missed(after: date, before: date) -> bool:
-        if (before - after).days <= 1:
+        if before - after <= week_length:
             return False
-        start, end = after + timedelta(days=1), before - timedelta(days=1)
-        for pause in pauses:
-            if pause < start:
-                continue
-            if pause > end:
-                break
-            if scheduled(start, pause - timedelta(days=1)):
+        for ordinal in range(after.toordinal() + week_length.days, before.toordinal()):
+            day = date.fromordinal(ordinal)
+            if day not in paused_days and (
+                rotation is None or game is None or game in rotation.games_on(day)
+            ):
                 return True
-            start = pause + timedelta(days=1)
-        return scheduled(start, end)
+        return False
 
-    for day in relevant:
-        run = run + 1 if previous and not missed(previous, day) else 1
+    for week in weeks:
+        run = run + 1 if previous and not missed(previous, week) else 1
         best = max(best, run)
-        previous = day
-    current = run if previous and not missed(previous, as_of) else 0
+        previous = week
+    current = run if previous and not missed(previous, current_week) else 0
     return {"current": current, "best": best}
 
 

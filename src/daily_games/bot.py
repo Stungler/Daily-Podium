@@ -27,6 +27,8 @@ from .calendar import (
 )
 from .discord_views import (
     MAUVE,
+    DailyPanel,
+    ResultForm,
     compact_boards,
     daily_highlights,
     period_embed,
@@ -38,7 +40,7 @@ from .discord_views import (
 )
 from .health import HealthReporter
 from .i18n import command_error, parser_error, phrase, scoring_label
-from .models import DEFAULT_GAMES, GAME_TITLES, GAME_URLS, Game, ServerConfig
+from .models import DEFAULT_GAMES, GAME_TITLES, GAME_URLS, Game, ParsedResult, ServerConfig
 from .parsers import parse_message
 from .periods import period_snapshot, period_start
 from .presentation import game_snapshot, make_snapshot, score_label
@@ -53,7 +55,7 @@ from .wiki_daily import fetch_route
 log = logging.getLogger(__name__)
 DISCORD_FEEDBACK_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)
 ScoringMode = Literal["players_beaten", "placement"]
-ResultMode = Literal["channel", "thread"]
+ResultMode = Literal["panel", "channel", "thread"]
 Language = Literal["en", "de"]
 AnnouncementStyle = Literal["standard", "compact"]
 NumberedGame = Literal["timeguessr", "sizeitup", "metazooa", "krillion"]
@@ -85,6 +87,88 @@ def links_marker(guild_id: int, day: date) -> str:
 
 def thread_guide_title(day: date) -> str:
     return f"Daily Games · {day}"
+
+
+def panel_destination(cfg: ServerConfig, prompt) -> str:
+    if prompt and prompt["message_id"]:
+        channel_id = prompt["output_channel_id"]
+        url = f"https://discord.com/channels/{cfg.guild_id}/{channel_id}/{prompt['message_id']}"
+        label = phrase(cfg.language, "today’s challenge panel", "die heutige Spielübersicht")
+        return f"[{label}]({url})"
+    return f"<#{cfg.input_channel_id}>"
+
+
+def closed_panel_message(cfg: ServerConfig | None) -> str:
+    if cfg is None:
+        return "An admin must run `/setup` before results can be recorded here."
+    return phrase(
+        cfg.language,
+        f"This challenge has closed. Find today's panel in <#{cfg.input_channel_id}>.",
+        "Dieser Spieltag ist vorbei. "
+        f"Die heutige Übersicht findest du in <#{cfg.input_channel_id}>.",
+    )
+
+
+def panel_embed(
+    cfg: ServerConfig, day: date, now: datetime, lineup, reset: datetime | None, rows=()
+) -> discord.Embed:
+    language = cfg.language
+    deadline = closes_at(day, cfg)
+    description = phrase(
+        language,
+        "Pick a game below, copy its **Share** text, then use **Submit result**. "
+        "**My dashboard** shows your results and weekly streak privately.",
+        "Wähle unten ein Spiel, kopiere den **Teilen**-Text und klicke auf "
+        "**Ergebnis einreichen**. **Meine Übersicht** zeigt dir deine Ergebnisse und Wochenserie.",
+    )
+    for game in lineup:
+        opens = None
+        if game == Game.KRILLION:
+            opens = boundary(day, KRILLION_TIMEZONE, "00:00")
+        elif game == Game.TIMEGUESSR:
+            opens = reset
+        if opens is not None and now < opens < deadline:
+            timestamp = f"<t:{int(opens.timestamp())}:t>"
+            description += phrase(
+                language,
+                f"\n{GAME_TITLES[game]} opens at {timestamp}.",
+                f"{GAME_TITLES[game]} öffnet um {timestamp}.",
+            )
+        elif game == Game.TIMEGUESSR and reset is None:
+            timer = "https://timeguessr.com/finalscoredaily"
+            description += phrase(
+                language, f"\n[TimeGuessr reset timer]({timer})", f"\n[TimeGuessr-Reset]({timer})"
+            )
+    embed = discord.Embed(
+        title=f"{phrase(language, 'Daily challenges', 'Tagesrätsel')} · {day}",
+        description=description,
+        color=MAUVE,
+    )
+    timestamp = int(deadline.timestamp())
+    embed.add_field(
+        name=phrase(language, "Submission deadline", "Abgabefrist"),
+        value=f"<t:{timestamp}:f> · <t:{timestamp}:R>",
+    )
+    embed.add_field(
+        name=phrase(language, "Weekly streak", "Wochenserie"),
+        value=phrase(
+            language, "Submit once a week to keep it going.", "Ein Ergebnis pro Woche reicht."
+        ),
+    )
+    points = phrase(language, "pts", "Pkt.")
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    standings = "\n".join(
+        f"{medals.get(row['rank'], str(row['rank']) + '.')} "
+        f"{player_name(row['name'])} · **{row['total']} {points}**"
+        for row in rows[:5]
+    )
+    embed.add_field(
+        name=phrase(language, "Today's Top 5", "Top 5 heute"),
+        value=standings or phrase(language, "No results yet.", "Noch keine Ergebnisse."),
+        inline=False,
+    )
+    embed.set_footer(text=prompt_marker(cfg.guild_id, day))
+    return embed
 
 
 def status_embed(
@@ -427,6 +511,8 @@ class DailyGamesBot(commands.Bot):
         self.guild_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.needs_recovery = {cfg.guild_id for cfg in store.configs()}
         self.gateway_connected = False
+        self.panel_resets: dict[int, tuple[date, datetime | None]] = {}
+        self.panel_content: dict[int, tuple] = {}
         self.tree.on_error = self.on_app_command_error
         database = store.db.execute("PRAGMA database_list").fetchone()[2]
         self.health = HealthReporter(Path(database)) if database else None
@@ -462,6 +548,7 @@ class DailyGamesBot(commands.Bot):
             log.warning("Could not update local bot health record", exc_info=True)
 
     async def setup_hook(self):
+        self.add_view(DailyPanel(self))
         await self.add_cog(CompetitionCommands(self))
         try:
             if self.dev_guild_id:
@@ -540,7 +627,7 @@ class DailyGamesBot(commands.Bot):
                 except Exception:
                     log.exception("Recovery failed for server %s", cfg.guild_id)
 
-    async def recover_locked(self, cfg: ServerConfig, before: discord.Message | None = None):
+    async def recover_locked(self, cfg: ServerConfig, before: discord.abc.Snowflake | None = None):
         """Call while holding the server lock. Advance only after processing each message."""
         channel = self.get_channel(cfg.input_channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != cfg.guild_id:
@@ -659,32 +746,9 @@ class DailyGamesBot(commands.Bot):
                 except DISCORD_FEEDBACK_ERRORS:
                     log.warning("Could not reply to edited result in server %s", cfg.guild_id)
             return
-        accepted, rejected = [], []
-        accepted_games = set()
-        lineup = self.store.rotation(cfg.guild_id).games_on(source_day)
-        if Game.WIKI in lineup and any(result.game == Game.WIKI for result in parsed):
-            if not self.store.board(cfg.guild_id, source_day):
-                await self.ensure_wiki_route(source_day)
-        for result in parsed:
-            outcome = accept_result(
-                self.store,
-                cfg,
-                result,
-                user_id=message.author.id,
-                display_name=message.author.display_name,
-                message_id=message.id,
-                channel_id=message.channel.id,
-                submitted_at=message.created_at,
-                allowed_channel_id=message.channel.id,
-                language=cfg.language,
-            )
-            label = GAME_TITLES[result.game]
-            if outcome.status in ("accepted", "recorded"):
-                if result.game not in accepted_games:
-                    accepted.append(f"{label}: {outcome.detail}")
-                    accepted_games.add(result.game)
-            elif outcome.status != "ignored":
-                rejected.append(f"{label}: {outcome.detail}")
+        accepted, rejected = await self.record_share_results(
+            cfg, parsed, message.author, message.id, message.channel.id, message.created_at
+        )
         if not feedback:
             return
         acknowledged = False
@@ -694,9 +758,9 @@ class DailyGamesBot(commands.Bot):
         except DISCORD_FEEDBACK_ERRORS as exc:
             log.warning("Could not acknowledge result in server %s: %s", cfg.guild_id, exc)
         if accepted and acknowledged:
-            if len(accepted_games) == 1:
+            if len(accepted) == 1:
                 day = active_day(message.created_at, cfg)
-                (game,) = accepted_games
+                (game,) = accepted
                 days = self.store.player_game_days(cfg.guild_id, message.author.id, game, day)
                 streak = streak_lengths(
                     days,
@@ -722,12 +786,194 @@ class DailyGamesBot(commands.Bot):
         if errors or rejected:
             try:
                 await message.reply(
-                    "\n".join([*accepted, *rejected, *errors])[:1800],
+                    "\n".join([*accepted.values(), *rejected, *errors])[:1800],
                     mention_author=False,
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
             except DISCORD_FEEDBACK_ERRORS:
                 log.warning("Could not send result feedback in server %s", cfg.guild_id)
+
+    async def record_share_results(
+        self,
+        cfg: ServerConfig,
+        parsed: list[ParsedResult],
+        player: discord.Member | discord.User,
+        source_id: int,
+        channel_id: int,
+        submitted_at: datetime,
+    ) -> tuple[dict[Game, str], list[str]]:
+        day = active_day(submitted_at, cfg)
+        lineup = self.store.rotation(cfg.guild_id).games_on(day)
+        if Game.WIKI in lineup and any(result.game == Game.WIKI for result in parsed):
+            if not self.store.board(cfg.guild_id, day):
+                await self.ensure_wiki_route(day)
+        accepted, rejected = {}, []
+        for result in parsed:
+            outcome = accept_result(
+                self.store,
+                cfg,
+                result,
+                user_id=player.id,
+                display_name=player.display_name,
+                message_id=source_id,
+                channel_id=channel_id,
+                submitted_at=submitted_at,
+                allowed_channel_id=channel_id,
+                language=cfg.language,
+            )
+            detail = f"{GAME_TITLES[result.game]}: {outcome.detail}"
+            if outcome.status in ("accepted", "recorded"):
+                accepted.setdefault(result.game, detail)
+            elif outcome.status != "ignored":
+                rejected.append(detail)
+        return accepted, rejected
+
+    def is_current_panel(
+        self, cfg: ServerConfig, interaction: discord.Interaction, panel_id: int | None
+    ) -> bool:
+        day = active_day(interaction.created_at, cfg)
+        prompt = self.store.prompt(cfg.guild_id, day)
+        return bool(
+            panel_id
+            and prompt
+            and prompt["message_id"] == panel_id
+            and prompt["output_channel_id"] == interaction.channel_id
+            and self.store.mode_for_day(cfg.guild_id, day) == "panel"
+        )
+
+    async def open_result_form(self, interaction: discord.Interaction):
+        cfg = self.store.config(interaction.guild_id) if interaction.guild_id else None
+        panel_id = interaction.message.id if interaction.message else None
+        if cfg and panel_id and self.is_current_panel(cfg, interaction, panel_id):
+            await interaction.response.send_modal(ResultForm(self, panel_id, cfg.language))
+            return
+        await interaction.response.send_message(
+            closed_panel_message(cfg),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def submit_result_form(
+        self, interaction: discord.Interaction, panel_id: int, share: str
+    ):
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            await interaction.response.send_message(closed_panel_message(None), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        async with self.guild_locks[guild_id]:
+            cfg = self.store.config(guild_id)
+            if not cfg or not self.is_current_panel(cfg, interaction, panel_id):
+                feedback = closed_panel_message(cfg)
+            else:
+                try:
+                    if guild_id in self.needs_recovery:
+                        await self.recover_locked(cfg, before=discord.Object(id=interaction.id))
+                    parsed, errors = parse_message(share)
+                    accepted, rejected = await self.record_share_results(
+                        cfg,
+                        parsed,
+                        interaction.user,
+                        interaction.id,
+                        interaction.channel_id,
+                        interaction.created_at,
+                    )
+                    lines = [
+                        *(f"✅ {detail}" for detail in accepted.values()),
+                        *rejected,
+                        *(parser_error(cfg.language, error) for error in errors),
+                    ]
+                    feedback = "\n".join(lines) or phrase(
+                        cfg.language,
+                        "Paste the full result copied with the game's Share button.",
+                        "Füge das vollständige Ergebnis über die Teilen-Funktion des Spiels ein.",
+                    )
+                except Exception:
+                    log.exception("Result form processing failed for server %s", cfg.guild_id)
+                    feedback = phrase(
+                        cfg.language,
+                        "Could not finish saving. Check **My dashboard** before trying again.",
+                        "Speichern fehlgeschlagen. Prüfe **Meine Übersicht** vor einem "
+                        "neuen Versuch.",
+                    )
+        await interaction.edit_original_response(
+            content=feedback[:1800], allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    async def send_player_dashboard(self, interaction: discord.Interaction):
+        cfg = self.store.config(interaction.guild_id) if interaction.guild_id else None
+        if cfg is None:
+            await interaction.response.send_message(
+                "An admin must run `/setup` before results can be recorded here.", ephemeral=True
+            )
+            return
+        language = cfg.language
+        today = active_day(interaction.created_at, cfg)
+        rotation = self.store.rotation(cfg.guild_id)
+        lineup = rotation.games_on(today)
+        snapshot = make_snapshot(self.store.results(cfg.guild_id, today), today, cfg, lineup)
+        player = next(
+            (row for row in snapshot["rows"] if row["user_id"] == interaction.user.id), None
+        )
+        results = player["games"] if player else {}
+        game_days = {
+            game: self.store.player_game_days(cfg.guild_id, interaction.user.id, game, today)
+            for game in Game
+        }
+        paused_days = streak_pause_days(self.store.db, cfg, today)
+        played_days = set().union(*game_days.values())
+        overall = streak_lengths(played_days, today, paused_days=paused_days)
+        monday = period_start(today, "week")
+        counted_this_week = any(day >= monday for day in played_days)
+        week_status = (
+            phrase(language, "✓ This week counts", "✓ Diese Woche zählt")
+            if counted_this_week
+            else phrase(
+                language, "One result to count this week", "Noch ein Ergebnis für diese Woche"
+            )
+        )
+        deadline = int(closes_at(today, cfg).timestamp())
+        embed = discord.Embed(
+            title=f"{phrase(language, 'My dashboard', 'Meine Übersicht')} · {today}",
+            description=phrase(
+                language,
+                f"**{len(results)}/{len(lineup)} accepted** · deadline <t:{deadline}:R>\n"
+                f"🔥 Weekly streak: **{overall['current']}** current / **{overall['best']}** best\n"
+                f"{week_status}",
+                f"**{len(results)}/{len(lineup)} angenommen** · Frist <t:{deadline}:R>\n"
+                f"🔥 Wochenserie: **{overall['current']}** aktuell / **{overall['best']}** Rekord\n"
+                f"{week_status}",
+            ),
+            color=MAUVE,
+        )
+        if player:
+            embed.set_footer(
+                text=phrase(
+                    language,
+                    f"Today's provisional rank #{player['rank']} · {player['total']} points",
+                    f"Heute vorläufig Platz {player['rank']} · {player['total']} Punkte",
+                )
+            )
+        for game in lineup:
+            result = results.get(game.value)
+            status = (
+                phrase(language, "✅ Recorded", "✅ Gespeichert")
+                + f" · {score_label(game, result, language)}"
+                if result
+                else phrase(language, "— Missing", "— Fehlt")
+                + f" · [{phrase(language, 'Play daily', 'Tagesrätsel spielen')}]({GAME_URLS[game]})"
+            )
+            streak = streak_lengths(game_days[game], today, rotation, game, paused_days=paused_days)
+            embed.add_field(
+                name=GAME_TITLES[game],
+                value=phrase(
+                    language,
+                    f"{status}\n🔥 Current: {streak['current']} · Best: {streak['best']}",
+                    f"{status}\n🔥 Aktuell: {streak['current']} · Rekord: {streak['best']}",
+                ),
+                inline=False,
+            )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def suppress_result_preview(self, message: discord.Message, cfg: ServerConfig):
         if (
@@ -793,8 +1039,14 @@ class DailyGamesBot(commands.Bot):
             try:
                 async with self.guild_locks[cfg.guild_id]:
                     active = active_day(now, cfg)
-                    if self.store.mode_for_day(cfg.guild_id, active) == "thread":
+                    mode = self.store.mode_for_day(cfg.guild_id, active)
+                    if mode == "thread":
                         await self.publish_thread_prompt_safely(cfg, active, now)
+                    elif mode == "panel":
+                        try:
+                            await self.publish_panel_locked(cfg, active, now)
+                        except DISCORD_FEEDBACK_ERRORS:
+                            log.warning("Could not publish daily panel in server %s", cfg.guild_id)
                     # Always recover before freezing to include pre-cutoff messages missed offline.
                     await self.recover_locked(cfg)
                     day = cfg.started_day
@@ -832,10 +1084,11 @@ class DailyGamesBot(commands.Bot):
                 await self.publish_details_safely(cfg, day, now)
             return
         prompt = self.store.prompt(cfg.guild_id, day)
+        mode = self.store.mode_for_day(cfg.guild_id, day)
         compact_thread = (
             prompt is not None
             and prompt["announcement_style"] == "compact"
-            and self.store.mode_for_day(cfg.guild_id, day) == "thread"
+            and mode == "thread"
         )
         if compact_thread and prompt is not None and prompt["thread_id"] is not None:
             channel = self.get_channel(prompt["thread_id"])
@@ -913,11 +1166,15 @@ class DailyGamesBot(commands.Bot):
             extra_embeds = (
                 [
                     daily_highlights(snapshot, cfg.language),
-                    *board_embeds(
-                        snapshot,
-                        cfg.guild_id,
-                        final=True,
-                        language=cfg.language,
+                    *(
+                        board_embeds(
+                            snapshot,
+                            cfg.guild_id,
+                            final=True,
+                            language=cfg.language,
+                        )
+                        if mode != "panel"
+                        else []
                     ),
                     weekly_embed(weekly, cfg.language),
                 ]
@@ -958,9 +1215,10 @@ class DailyGamesBot(commands.Bot):
                 )
             )
         )
+        inline_details = mode == "panel" or compact_thread and isinstance(channel, discord.Thread)
         extra = (
             [discord.Embed.from_dict(item) for item in delivery["embeds"]]
-            if delivery and compact_thread and isinstance(channel, discord.Thread)
+            if delivery and inline_details
             else []
         )
         bundle = [*embeds, *extra]
@@ -1000,7 +1258,9 @@ class DailyGamesBot(commands.Bot):
                     embed=embed, allowed_mentions=discord.AllowedMentions.none()
                 )
                 last_id = message.id
-        if can_bundle and all(found.get(embed.footer.text) == last_id for embed in bundle):
+        if mode == "panel" and details:
+            self.store.update_details(cfg.guild_id, day, complete=True)
+        elif can_bundle and all(found.get(embed.footer.text) == last_id for embed in bundle):
             # Save this before the board ID so a crash can't repost the bundled details.
             self.store.update_details(cfg.guild_id, day, thread_id=channel.id, complete=True)
         self.store.mark_posted(cfg.guild_id, day, last_id)
@@ -1078,6 +1338,71 @@ class DailyGamesBot(commands.Bot):
         self.store.mark_prompt_posted(cfg.guild_id, day, message.id)
         await self.unpin_previous_prompts_locked(cfg.guild_id, day)
         log.info("Daily links posted/reconciled: server=%s day=%s", cfg.guild_id, day)
+
+    async def publish_panel_locked(self, cfg: ServerConfig, day: date, now: datetime):
+        self.store.plan_prompt(cfg.guild_id, day, cfg.input_channel_id)
+        prompt = self.store.prompt(cfg.guild_id, day)
+        channel = self.get_channel(prompt["output_channel_id"])
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != cfg.guild_id:
+            raise ValueError("Daily challenge channel is unavailable.")
+        permissions = channel.permissions_for(channel.guild.me)
+        message_id = prompt["message_id"]
+        message = None
+        lineup = self.store.rotation(cfg.guild_id).games_on(day)
+        cached = self.panel_resets.get(cfg.guild_id)
+        if cached is None or cached[0] != day:
+            self.panel_resets[cfg.guild_id] = (day, await self.daily_reset(cfg, day, now))
+        reset = self.panel_resets[cfg.guild_id][1]
+        snapshot = make_snapshot(self.store.results(cfg.guild_id, day), day, cfg, lineup)
+        embed = panel_embed(cfg, day, now, lineup, reset, snapshot["rows"])
+        database = self.store.db.execute("PRAGMA database_list").fetchone()[2]
+        links = (
+            leaderboard_links(
+                Path(database), cfg.guild_id, channel.guild.name, day.isoformat(), "all"
+            )
+            if database
+            else None
+        )
+        url = links["server"] if links else None
+        content = (embed.to_dict(), lineup, url)
+        if message_id is None:
+            marker = prompt_marker(cfg.guild_id, day)
+            if prompt["attempted_at"]:
+                attempt = datetime.fromisoformat(prompt["attempted_at"])
+                async for candidate in channel.history(
+                    limit=None, after=attempt - timedelta(seconds=5), oldest_first=True
+                ):
+                    if candidate.author.id == self.user.id and any(
+                        embed.footer.text == marker for embed in candidate.embeds
+                    ):
+                        message = candidate
+                        break
+            if message is None:
+                self.store.mark_prompt_attempt(cfg.guild_id, day, now)
+                message = await channel.send(
+                    embed=embed,
+                    view=DailyPanel(self, cfg.language, lineup, url),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                self.panel_content[cfg.guild_id] = (message.id, content)
+            message_id = message.id
+            self.store.mark_prompt_posted(cfg.guild_id, day, message_id)
+        # Reconcile existing panels on restart, then edit only when visible content changes.
+        if self.panel_content.get(cfg.guild_id) != (message_id, content):
+            message = message or await channel.fetch_message(message_id)
+            await message.edit(
+                embed=embed,
+                view=DailyPanel(self, cfg.language, lineup, url),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            self.panel_content[cfg.guild_id] = (message_id, content)
+        can_pin = getattr(permissions, "pin_messages", permissions.manage_messages)
+        if not prompt["pinned"] and can_pin:
+            message = message or await channel.fetch_message(message_id)
+            if not message.pinned:
+                await message.pin(reason="Current Daily Podium challenges")
+            self.store.mark_prompt_flag(cfg.guild_id, day, "pinned")
+        await self.unpin_previous_prompts_locked(cfg.guild_id, day)
 
     async def publish_thread_prompt_safely(self, cfg: ServerConfig, day: date, now: datetime):
         try:
@@ -1273,7 +1598,7 @@ class DailyGamesBot(commands.Bot):
             try:
                 message = await channel.fetch_message(old["message_id"])
                 if message.author.id == self.user.id and message.pinned:
-                    await message.unpin(reason="Replaced by today's Daily Games thread")
+                    await message.unpin(reason="Replaced by today's Daily Podium challenges")
             except discord.NotFound:
                 pass
             except discord.HTTPException:
@@ -1494,33 +1819,31 @@ class CompetitionCommands(commands.Cog):
             color=MAUVE,
             description=phrase(
                 language,
-                "Play a game and paste its **Share** result in the results channel.\n"
-                "In thread mode, paste it in today's pinned results thread.\n"
+                "`/dailyhelp` · where to play and submit a **Share** result\n"
                 "`!lb` · standings and browser links\n"
                 "`!lb <game>` · one game, e.g. `!lb krillion`\n"
                 "`!lb yesterday` / `!lb sizeitup 2026-11-13` · another day\n"
                 "`!weekly [day] [game]` · weekly points from finalized days\n"
                 "`!monthly [day] [game]` · monthly points from finalized days\n"
                 "`!stats [@player]` · personal stats and streaks from finalized days\n"
-                "`/myday` · your accepted games and streaks, privately\n"
+                "`/myday` · your private dashboard and weekly streaks\n"
                 "`!games [day]` · play links · `!status [day]` · puzzles and deadline\n"
                 "`!rotation` · active games and the next change\n"
-                "`/result_mode` · admin switch between channel and thread mode\n"
+                "`/result_mode` · choose panel, channel, or thread mode (admin)\n"
                 "`!language de|en` · server language (admin)\n"
                 "`!announcement_style compact|standard` · posting style (admin)\n"
                 "`!ping` · connection check",
-                "Spiele ein Tagesrätsel und poste den **Teilen-Text** im Ergebniskanal.\n"
-                "Im Thread-Modus gehört er in den heutigen angepinnten Ergebnisthread.\n"
+                "`/dailyhelp` · spielen und den **Teilen-Text** einreichen\n"
                 "`!lb` · Rangliste und Browserlinks\n"
                 "`!lb <spiel>` · einzelnes Spiel, z. B. `!lb krillion`\n"
                 "`!lb yesterday` / `!lb sizeitup 2026-11-13` · anderer Tag\n"
                 "`!weekly [day] [game]` · Wochenpunkte abgeschlossener Tage\n"
                 "`!monthly [day] [game]` · Monatspunkte abgeschlossener Tage\n"
                 "`!stats [@player]` · persönliche Statistik und Serien\n"
-                "`/myday` · deine heutigen Ergebnisse, privat\n"
+                "`/myday` · deine private Übersicht mit Wochenserien\n"
                 "`!games [day]` · Spiellinks · `!status [day]` · Rätsel und Frist\n"
                 "`!rotation` · aktive Spiele und nächste Änderung\n"
-                "`!result_mode` · zwischen Kanal und Thread wechseln (Admin)\n"
+                "`/result_mode` · Übersicht, Kanal oder Thread wählen (Admin)\n"
                 "`!language de|en` · Sprache einstellen (Admin)\n"
                 "`!announcement_style compact|standard` · Posting-Stil (Admin)\n"
                 "`!ping` · Verbindung prüfen",
@@ -1533,17 +1856,13 @@ class CompetitionCommands(commands.Cog):
                 "First accepted result per player/game counts. "
                 "Edits and reposts do not improve it. "
                 "Failures and missing games score zero; ties share rank. "
-                "Accepted single-game posts get ✅ and 🔥 streak reactions: "
-                "1️⃣–9️⃣, 🔟 at 10, 💎 at 25, 🏆 at 50, 💯 at 100. "
-                "Daily results post five minutes after cutoff, with details and weekly stats "
-                "in a thread.",
+                "One accepted result per week keeps your weekly streak going. "
+                "Daily standings post five minutes after cutoff.",
                 "Pro Spieler und Spiel zählt das erste angenommene Ergebnis. "
                 "Bearbeiten oder erneut posten verbessert es nicht. "
                 "Fehlversuche und fehlende Spiele geben null Punkte; Gleichstände teilen den Rang. "
-                "Angenommene Einzelspiele erhalten ✅ und 🔥 Serien-Reaktionen: "
-                "1️⃣–9️⃣, 🔟 ab 10, 💎 ab 25, 🏆 ab 50, 💯 ab 100. "
-                "Der Tagesstand erscheint fünf Minuten nach der Frist; Details und Wochenstats "
-                "stehen im Thread.",
+                "Ein angenommenes Ergebnis pro Woche hält deine Wochenserie am Laufen. "
+                "Die Tageswertung erscheint fünf Minuten nach der Frist.",
             ),
             inline=False,
         )
@@ -1566,13 +1885,15 @@ class CompetitionCommands(commands.Cog):
         cfg = self.config(ctx)
         day = active_day(datetime.now(UTC), cfg)
         prompt = self.bot.store.prompt(cfg.guild_id, day)
-        thread_mode = self.bot.store.mode_for_day(cfg.guild_id, day) == "thread"
-        if thread_mode and prompt and prompt["thread_id"]:
+        mode = self.bot.store.mode_for_day(cfg.guild_id, day)
+        if mode == "thread" and prompt and prompt["thread_id"]:
             destination = f"<#{prompt['thread_id']}>"
-        elif thread_mode:
+        elif mode == "thread":
             destination = phrase(
                 cfg.language, "today's results thread", "dem heutigen Ergebnisthread"
             )
+        elif mode == "panel":
+            destination = panel_destination(cfg, prompt)
         else:
             destination = f"<#{cfg.input_channel_id}>"
         first_step = (
@@ -1581,7 +1902,7 @@ class CompetitionCommands(commands.Cog):
                 "Pick a game from the pinned guide or use `!games`.",
                 "Wähle ein Spiel aus der angepinnten Anleitung oder nutze `!games`.",
             )
-            if thread_mode
+            if mode == "thread"
             else phrase(
                 cfg.language, "Use `!games` to pick a game.", "Wähle ein Spiel über `!games`."
             )
@@ -1599,6 +1920,23 @@ class CompetitionCommands(commands.Cog):
             "Pro Spiel zählt dein erstes angenommenes Ergebnis. "
             "`!lb` zeigt die Rangliste, `!status` die Rätselnummern und die Abgabefrist.",
         )
+        if mode == "panel":
+            first_step = phrase(
+                cfg.language,
+                f"Pick a game from {destination}.",
+                f"Öffne {destination} und wähle ein Spiel.",
+            )
+            description = phrase(
+                cfg.language,
+                "2. Copy the completed puzzle's **Share** text.\n"
+                "3. Click **Submit result** and paste the text into the form before "
+                "the deadline.\n\n"
+                "**My dashboard** shows your accepted games, points, and weekly streak.",
+                "2. Kopiere den **Teilen**-Text nach dem Spiel.\n"
+                "3. Klicke auf **Ergebnis einreichen** und füge den Text vor Ablauf "
+                "der Frist ein.\n\n"
+                "**Meine Übersicht** zeigt deine Ergebnisse, Punkte und Wochenserie.",
+            )
         await ctx.send(
             embed=discord.Embed(
                 title=phrase(cfg.language, "How to join", "So machst du mit"),
@@ -1613,9 +1951,20 @@ class CompetitionCommands(commands.Cog):
         cfg = self.bot.store.config(ctx.guild.id) if ctx.guild else None
         language = self.language_for(ctx)
         lineup = DEFAULT_GAMES
+        instructions = phrase(
+            language,
+            "\nPlay, then paste your **Share** result in the results channel.",
+            "\nSpiele mit und poste danach deinen **Teilen-Text** im Ergebniskanal.",
+        )
         if cfg:
             selected = requested_day(day, datetime.now(UTC), cfg)
             lineup = self.bot.store.rotation(cfg.guild_id).games_on(selected)
+            if self.bot.store.mode_for_day(cfg.guild_id, selected) == "panel":
+                instructions = phrase(
+                    language,
+                    "\nUse **Submit result** on today's challenge panel.",
+                    "\nNutze **Ergebnis einreichen** in der heutigen Spielübersicht.",
+                )
         await ctx.send(
             embed=discord.Embed(
                 title=phrase(language, "Today's games", "Heutige Spiele"),
@@ -1623,74 +1972,14 @@ class CompetitionCommands(commands.Cog):
                 description=" · ".join(
                     f"[{GAME_TITLES[game]}]({GAME_URLS[game]})" for game in lineup
                 )
-                + phrase(
-                    language,
-                    "\nPlay, then paste your **Share** result in the results channel.",
-                    "\nSpiele mit und poste danach deinen **Teilen-Text** im Ergebniskanal.",
-                ),
+                + instructions,
             )
         )
 
-    @app_commands.command(name="myday", description="Privately check your accepted games today.")
+    @app_commands.command(name="myday", description="Open your private daily dashboard.")
     @app_commands.guild_only()
     async def myday(self, interaction: discord.Interaction):
-        cfg = self.bot.store.config(interaction.guild_id) if interaction.guild_id else None
-        if cfg is None:
-            await interaction.response.send_message(
-                "An admin must run `/setup` before results can be recorded here.", ephemeral=True
-            )
-            return
-        language = cfg.language
-        today = active_day(datetime.now(UTC), cfg)
-        rotation = self.bot.store.rotation(cfg.guild_id)
-        lineup = rotation.games_on(today)
-        snapshot = make_snapshot(self.bot.store.results(cfg.guild_id, today), today, cfg, lineup)
-        player = next(
-            (row for row in snapshot["rows"] if row["user_id"] == interaction.user.id), None
-        )
-        results = player["games"] if player else {}
-        game_days = {
-            game: self.bot.store.player_game_days(cfg.guild_id, interaction.user.id, game, today)
-            for game in Game
-        }
-        paused_days = streak_pause_days(self.bot.store.db, cfg, today)
-        overall = streak_lengths(set().union(*game_days.values()), today, paused_days=paused_days)
-        deadline = int(closes_at(today, cfg).timestamp())
-        embed = discord.Embed(
-            title=f"{phrase(language, 'Your games', 'Deine Spiele')} · {today}",
-            description=phrase(
-                language,
-                f"**{len(results)}/{len(lineup)} accepted** · deadline <t:{deadline}:R>\n"
-                f"🔥 Any-game streak: **{overall['current']}** current / "
-                f"**{overall['best']}** best\n"
-                "Points are provisional until the daily board is finalized.",
-                f"**{len(results)}/{len(lineup)} angenommen** · Frist <t:{deadline}:R>\n"
-                f"🔥 Spielübergreifende Serie: **{overall['current']}** aktuell / "
-                f"**{overall['best']}** Rekord\n"
-                "Punkte bleiben vorläufig, bis die Tageswertung abgeschlossen ist.",
-            ),
-            color=MAUVE,
-        )
-        for game in lineup:
-            result = results.get(game.value)
-            status = (
-                phrase(language, "✅ Recorded", "✅ Gespeichert")
-                + f" · {score_label(game, result, language)}"
-                if result
-                else phrase(language, "— Missing", "— Fehlt")
-                + f" · [{phrase(language, 'Play daily', 'Tagesrätsel spielen')}]({GAME_URLS[game]})"
-            )
-            streak = streak_lengths(game_days[game], today, rotation, game, paused_days=paused_days)
-            embed.add_field(
-                name=GAME_TITLES[game],
-                value=phrase(
-                    language,
-                    f"{status}\n🔥 {streak['current']} current / {streak['best']} best",
-                    f"{status}\n🔥 {streak['current']} aktuell / {streak['best']} Rekord",
-                ),
-                inline=False,
-            )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await self.bot.send_player_dashboard(interaction)
 
     @commands.hybrid_command(name="setup", description="Configure this server's daily competition.")
     @commands.guild_only()
@@ -1728,7 +2017,7 @@ class CompetitionCommands(commands.Cog):
         selected_mode = mode or (
             self.bot.store.mode_for_day(ctx.guild.id, effective_day + timedelta(days=1))
             if old
-            else "channel"
+            else "panel"
         )
         for channel in (results_channel, board_channel):
             if channel.guild.id != ctx.guild.id:
@@ -1741,7 +2030,7 @@ class CompetitionCommands(commands.Cog):
                 )
             permissions = channel.permissions_for(ctx.guild.me)
             required = ["view_channel", "send_messages", "read_message_history", "embed_links"]
-            if channel.id == results_channel.id:
+            if channel.id == results_channel.id and selected_mode != "panel":
                 required.append("add_reactions")
             missing = [name for name in required if not getattr(permissions, name)]
             if missing:
@@ -1782,8 +2071,10 @@ class CompetitionCommands(commands.Cog):
             mode_start += timedelta(days=1)
         async with self.bot.guild_locks[cfg.guild_id]:
             self.bot.store.configure(cfg, ctx.author.id)
-            if mode is not None:
-                self.bot.store.set_result_mode(cfg.guild_id, mode_start, mode, ctx.author.id)
+            if old is None or mode is not None:
+                self.bot.store.set_result_mode(
+                    cfg.guild_id, mode_start, selected_mode, ctx.author.id
+                )
             self.bot.needs_recovery.add(cfg.guild_id)
         embed = discord.Embed(
             title=phrase(language, "Competition configured", "Wettbewerb eingerichtet"),
@@ -1833,7 +2124,7 @@ class CompetitionCommands(commands.Cog):
         await ctx.send(embed=embed, ephemeral=True)
 
     @commands.hybrid_command(
-        name="result_mode", description="Choose channel or daily-thread submissions."
+        name="result_mode", description="Choose a daily panel, channel, or thread for submissions."
     )
     @commands.guild_only()
     @commands.has_guild_permissions(manage_guild=True)
@@ -2237,6 +2528,12 @@ class CompetitionCommands(commands.Cog):
             await self.bot.daily_reset(cfg, selected, now) if selected == today else None,
             thread_id=thread_id,
         )
+        if selected == today and self.bot.store.mode_for_day(cfg.guild_id, selected) == "panel":
+            embed.add_field(
+                name=phrase(cfg.language, "Submit a result", "Ergebnis einreichen"),
+                value=panel_destination(cfg, prompt),
+                inline=False,
+            )
         await ctx.send(embed=embed, ephemeral=True)
 
     @commands.hybrid_command(name="puzzle_date", description="Correct a numbered puzzle's date.")

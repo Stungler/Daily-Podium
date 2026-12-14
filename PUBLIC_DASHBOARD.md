@@ -25,10 +25,14 @@ database but cannot change scores, settings, or bot processes.
   Game results show steps and elapsed time.
 - Week-to-date and month-to-date standings sum saved daily points through the
   selected date, with days played, tied wins, and finalized-day coverage.
-- Player badges show exact current/best participation streaks. Combined counts
-  any game, and game tabs show that game's streak. Global streak days count a
-  player once across servers; finalized days come from every participating
-  server's frozen board.
+- Player badges show current and best weekly streaks. One result in a
+  Monday–Sunday competition week counts for the combined streak and that
+  game's streak. Playing on multiple servers in the same week counts once
+  toward the global streak.
+- **Live leaderboard** (**Live-Rangliste**) on the daily Discord panel opens
+  the server's combined board for the date of the post. The button appears
+  when the public base URL and a valid `public-links.key` are available.
+  The panel's Top 5 works independently of the website.
 - `!lb` and `/leaderboard` include links to both views when the public URL
   configuration exists.
 - Display names are learned from Discord at the bot's next startup and when

@@ -38,7 +38,7 @@ function cell(tag, textValue, className) { return el(tag, className, textValue);
 function streakChip(streak) {
   if (!streak?.best) return null;
   const chip = el("span", "streak-chip", `🔥 ${streak.current}/${streak.best}`);
-  chip.title = `${streak.current} current days · ${streak.best} best days`;
+  chip.title = `Weekly streak · ${streak.current} current · ${streak.best} best`;
   chip.setAttribute("aria-label", chip.title);
   return chip;
 }
@@ -228,7 +228,8 @@ function render(data) {
   text("setting-post", clock(selected.post_due_at, selected.config.timezone));
   text("setting-scoring", selected.config.scoring === "placement" ? "Placement" : "1 + players beaten");
   const pendingMode = selected.config.pending_result_mode;
-  text("setting-mode", `${selected.config.result_mode === "thread" ? "Daily thread" : "Channel"}${pendingMode ? ` → ${pendingMode.mode === "thread" ? "daily thread" : "channel"} on ${pendingMode.effective_day}` : ""} · ${selected.config.announcement_style || "standard"} · ${selected.config.language || "en"}`);
+  const modeLabels = { panel: "Daily panel", thread: "Daily thread", channel: "Channel" };
+  text("setting-mode", `${modeLabels[selected.config.result_mode]}${pendingMode ? ` → ${modeLabels[pendingMode.mode]} on ${pendingMode.effective_day}` : ""} · ${selected.config.announcement_style || "standard"} · ${selected.config.language || "en"}`);
   text("setting-input", selected.config.input_channel_id);
   text("setting-output", selected.config.output_channel_id);
   renderBoard(selected);

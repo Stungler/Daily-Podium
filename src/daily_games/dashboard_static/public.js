@@ -6,7 +6,7 @@ const initialSlug = location.pathname.startsWith("/s/") ? location.pathname.slic
 const state = {scope: initialSlug, lastServer: initialSlug === "global" ? "" : initialSlug, day: params.get("day") || "today", game: params.get("game") || "all", period: params.get("period") || "day", busy: false, changed: false, data: null, stale: false};
 const fmt = new Intl.NumberFormat();
 function node(tag, cls, value) { const n = document.createElement(tag); if (cls) n.className = cls; if (value !== undefined) n.textContent = String(value); return n; }
-function streakChip(streak) { if (!streak?.best) return null; const chip = node("span", "streak-chip", `🔥 ${streak.current}/${streak.best}`); chip.title = `${streak.current} current days · ${streak.best} best days`; chip.setAttribute("aria-label", chip.title); return chip; }
+function streakChip(streak) { if (!streak?.best) return null; const chip = node("span", "streak-chip", `🔥 ${streak.current}/${streak.best}`); chip.title = `Weekly streak · ${streak.current} current · ${streak.best} best`; chip.setAttribute("aria-label", chip.title); return chip; }
 function text(id, value) { $(id).textContent = value; }
 function dateLabel(day) { return new Intl.DateTimeFormat(undefined, {day: "numeric", month: "short", year: "numeric", timeZone: "UTC"}).format(new Date(`${day}T12:00:00Z`)); }
 function chooseDay(day) { state.day = day; $("day").value = ["today", "yesterday"].includes(day) ? day : "custom"; $("custom-day").hidden = $("day").value !== "custom"; if (!$("custom-day").hidden) $("custom-day").value = day; }

@@ -88,8 +88,8 @@ each server to check its lineup and whether it inherits the global setting.
 The global change takes effect on the next date that has not opened on any
 configured server. Each server turns over at its own cutoff. The cross-server
 leaderboard includes only games in the global trio for that date. Weekly and
-monthly points earned before the swap still count. Per-game streaks pause during
-inactive days and break when a player misses an active day.
+monthly points earned before the swap still count. Per-game streaks skip any
+week in which the game was unavailable for the entire week.
 
 Paste the Share result from [The Wiki Game Daily](https://www.thewikigamedaily.com/).
 The bot checks the route against the publisher's dated challenge, then ranks by
@@ -112,12 +112,11 @@ Open https://discord.com/developers/applications and select the bot.
 1. **Bot:** enable Message Content Intent. Presence and Server Members intents are not needed.
 2. **Installation:** Guild Install checked, User Install unchecked.
 3. **Guild Install scopes:** `bot`, `applications.commands`.
-4. Permissions: View Channels, Send Messages, Read Message History, Add Reactions, Embed Links,
-   Create Public Threads, and Send Messages in Threads. For daily results thread mode, also
-   grant **Pin Messages** and **Manage Messages** in the results parent channel.
-   Pin Messages lets the bot pin the daily announcement and the guide inside its
-   thread. Manage Messages hides link previews on Share messages. Check the
-   chosen channel's permission overwrites too.
+4. Grant View Channels, Send Messages, Read Message History, and Embed Links.
+   **Pin Messages** lets the bot replace its daily pin. Grant **Add Reactions** for
+   Share messages and **Manage Messages** to suppress their link previews. If you
+   use threads, also grant Create Public Threads and Send Messages in Threads.
+   Check the chosen channel's permission overwrites too.
    For an existing installation, update the bot's role and channel permissions; update Guild
    Install permissions in the Developer Portal for future invites. No new privileged intent
    is needed for threads. Without Manage Messages, channel-mode results and reactions still
@@ -142,17 +141,17 @@ Run these in your test server as someone with **Manage Server** permission:
 !status
 ```
 
-Or use `/setup` and select `results_channel` using Discord's command picker. Defaults:
-Europe/Berlin, midnight cutoff, daily post five minutes later, and `players_beaten` scoring.
+Or use `/setup` and select `results_channel` using Discord's command picker. New servers
+default to panel mode, Europe/Berlin, midnight cutoff, and `players_beaten` scoring.
 The results channel also receives daily boards unless you select a separate board channel.
 
 Choose timezone, cutoff and scoring before posting results: after any result or final board
 exists those three settings are locked to preserve competition history. Channel settings
 can still change. A later version can add effective-dated settings changes.
 
-Paste the actual Share text from a daily game in the configured results channel. Expect ✅,
-then request the standings. With Manage Messages in that channel, the bot also hides
-the Share message's link preview while keeping its text and link intact:
+Open a game from the daily Discord panel, copy the game's **Share** text, then
+click **Submit result** and paste it into the form. The confirmation is private.
+Click **My dashboard** for your results or use `/leaderboard` for the standings.
 
 ```text
 !lb
@@ -193,30 +192,29 @@ points, participation, daily wins, and each game's plays, solves, wins, average
 successful score, and personal best. Tied first places count as wins. A game
 failure counts as a play but not toward the raw-score average; for Metazooa,
 fewer guesses are better. Today's provisional results appear after finalization.
-They also show current and best participation streaks for all games combined and
-each game. One accepted result, including a recorded failure, counts once for its
-competition date; missing a closed day breaks the run. A streak played yesterday
-remains current while today's competition is open. Voided results do not count.
-When the bot reconnects after at least 24 hours offline, any competition date
-overlapping the outage is excused for streaks. Accepted results on those dates
-still count. The bot saves outages in SQLite so the pauses survive restarts.
-Each newly accepted single-game Share message gets ✅, 🔥, and one streak marker:
+They also show current and best weekly participation streaks for all games combined
+and each game. One accepted result, including a recorded failure, counts for its
+Monday–Sunday competition week. A streak stays current while the new week is still
+open. Voided results do not count. History is recalculated from the existing results.
+An unplayed week is skipped if every eligible game day was excused by a recorded
+outage or the game was out of rotation. Accepted results during excused days still
+count. Bot outages of at least 24 hours are saved in SQLite and excuse every
+competition date they overlap.
+Each newly accepted single-game Share message gets ✅, 🔥, and one weekly streak marker:
 1️⃣–9️⃣ show the exact length, 🔟 means 10–24, 💎 means 25–49, 🏆 means 50–99,
 and 💯 means 100 or more. There is no extra reply. If one message contains results
 for several games, it gets 🔥 without a number because reactions cannot label
 separate game streaks on the same message. `!stats` and both dashboards show exact
 current/best numbers. Dashboard game tabs show that game's streak; Combined shows
 the any-game streak. Historical and final dashboard streaks use frozen boards.
-`/myday` is a private slash command showing your three accepted games for the
-current competition day, missing game links, provisional points, cutoff, and
-current/best streaks. It sends no new message to the channel.
+The **My dashboard** button and `/myday` show your accepted and missing games,
+provisional rank and points, today's cutoff, and this week's streak progress privately.
 When public dashboard links are configured, leaderboard replies also link to
 this server's full browser board and the global leaderboard. The global board
 counts each player's earliest accepted submission across servers for each game
 in the global lineup for that date, then recalculates points for the shared field.
 
-With several servers, paste the same result
-in each server's results channel to compete there; results do not automatically cross-post.
+With several servers, submit the same Share result in each server where you want to compete.
 
 ## Commands
 
@@ -230,13 +228,13 @@ in each server's results channel to compete there; results do not automatically 
 | `/weekly [day] [game]` | `!weekly [day] [game]` | Week-to-date combined or per-game points from finalized boards |
 | `/monthly [day] [game]` | `!monthly [day] [game]` | Month-to-date combined or per-game points from finalized boards |
 | `/stats [member]` | `!stats [@member]` | Personal history in this server from finalized days |
-| `/myday` | — | Private current-day checklist, provisional points, and streaks |
+| `/myday` | — | Private dashboard with today's checklist, provisional points, and weekly streaks |
 | `/status [day]` | `!status [day]` | Lineup, expected puzzles, game links, deadline, and today's TimeGuessr reset when active |
 | `/rotation` | `!rotation`, `!rotation set <game1> <game2> <game3>`, `!rotation inherit` | View or manage this server's lineup |
 | `/rotation_global` | `!rotation_global set <game1> <game2> <game3>` | Bot owner schedules the global lineup |
 | `/wiki_route` | `!wiki_route <date> "Start article" "Target article"` | Bot owner registers the published route if the official lookup is unavailable |
-| `/setup` | `!setup #results [#boards] [timezone] [cutoff] [scoring] [mode]` | Admin configuration; mode is `channel` (default) or `thread` |
-| `/result_mode` | `!result_mode thread` / `!result_mode channel` | Admin switch of submission mode from the next competition day |
+| `/setup` | `!setup #results [#boards] [timezone] [cutoff] [scoring] [mode]` | Admin configuration. New servers default to `panel`. |
+| `/result_mode` | `!result_mode panel`, `!result_mode channel`, `!result_mode thread` | Schedule a submission mode for the next competition day |
 | `/puzzle_date` | `!puzzle_date timeguessr 1262 2026-11-13` | Admin date correction for a numbered puzzle |
 | `/void_result` | `!void_result @player metazooa` | Admin correction of a current-day entry |
 
@@ -338,9 +336,29 @@ This reduces duplicate posting; Discord and SQLite do not provide an atomic tran
 both systems, so strict exactly-once delivery cannot be guaranteed under every network failure.
 Read Message History permission is needed on the output channel and in threads for reconciliation.
 
+### Daily panel mode
+
+The bot posts a challenge panel in the results channel at the daily cutoff. It
+includes buttons for the current game lineup, a **Submit result** form for Share
+text, and **My dashboard**. The form applies the same score, deadline, and
+duplicate checks as Share messages. If players need to, they can also paste their
+Share text into the results channel. The final board, game highlights, and weekly
+summary appear together in the board channel. Use `/leaderboard` for the full standings.
+
+The panel shows the server's top five players across today's games. The bot checks
+for changes every 30 seconds and updates the same post. Each game link has a
+distinct colored icon. When the [public dashboard](PUBLIC_DASHBOARD.md) is
+configured, **Live leaderboard** (**Live-Rangliste**) opens the server's full
+standings for that day. **My dashboard** (**Meine Übersicht**) stays private.
+The Top 5 shows up to five players and preserves tied ranks. Before the first
+submission, the panel shows “No results yet.”
+
+New servers start in panel mode. On an existing server, run `/result_mode panel`
+or `!result_mode panel` to start posting panels at the next daily cutoff.
+
 ### Daily results thread mode
 
-The default `channel` mode accepts results in the results channel and posts the
+The `channel` mode accepts results in the results channel and posts the
 game links at or after 08:05. An admin can choose `thread` during first `/setup`
 or switch an existing server with `!result_mode thread`. Use `!result_mode channel`
 to switch back. Changes for existing servers start the next competition day.

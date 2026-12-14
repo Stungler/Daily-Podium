@@ -3,18 +3,91 @@
 import unicodedata
 from collections.abc import Set
 from datetime import date
+from typing import TYPE_CHECKING
 
 import discord
 
 from .i18n import phrase, scoring_label
-from .models import DEFAULT_GAMES, GAME_TITLES, Game
+from .models import DEFAULT_GAMES, GAME_TITLES, GAME_URLS, Game
 from .periods import period_snapshot
 from .presentation import game_snapshot, raw_score_label, score_label
 from .rotation import Rotation
 from .streaks import completed_day_anchor, streak_summaries
 
+if TYPE_CHECKING:
+    from .bot import DailyGamesBot
+
 MAUVE = 0xCBA6F7
 GREEN = 0xA6E3A1
+GAME_COLORS = {
+    Game.TIMEGUESSR: "🔵",
+    Game.SIZE_IT_UP: "🟠",
+    Game.METAZOOA: "🟢",
+    Game.WIKI: "🟣",
+    Game.KRILLION: "🟡",
+}
+
+
+class DailyPanel(discord.ui.View):
+    def __init__(self, bot: "DailyGamesBot", language="en", lineup=(), leaderboard_url=None):
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.submit_result.label = phrase(language, "Submit result", "Ergebnis einreichen")
+        self.my_dashboard.label = phrase(language, "My dashboard", "Meine Übersicht")
+        for game in lineup:
+            self.add_item(
+                discord.ui.Button(
+                    label=GAME_TITLES[game], emoji=GAME_COLORS[game], url=GAME_URLS[game], row=0
+                )
+            )
+        if leaderboard_url:
+            self.add_item(
+                discord.ui.Button(
+                    label=phrase(language, "Live leaderboard", "Live-Rangliste"),
+                    url=leaderboard_url,
+                    emoji="🏆",
+                    row=1,
+                )
+            )
+
+    @discord.ui.button(
+        style=discord.ButtonStyle.primary, custom_id="daily-podium:submit-result", row=1
+    )
+    async def submit_result(self, interaction: discord.Interaction, _: discord.ui.Button):
+        await self.bot.open_result_form(interaction)
+
+    @discord.ui.button(
+        style=discord.ButtonStyle.secondary, custom_id="daily-podium:my-dashboard", row=1
+    )
+    async def my_dashboard(self, interaction: discord.Interaction, _: discord.ui.Button):
+        await self.bot.send_player_dashboard(interaction)
+
+
+class ResultForm(discord.ui.Modal):
+    def __init__(self, bot: "DailyGamesBot", panel_id: int, language: str):
+        super().__init__(
+            title=phrase(language, "Submit a daily result", "Tagesergebnis einreichen"),
+            timeout=900,
+        )
+        self.bot = bot
+        self.panel_id = panel_id
+        self.share = discord.ui.TextInput(
+            placeholder=phrase(
+                language,
+                "Paste the full result copied from the game.",
+                "Füge das vollständige Ergebnis aus dem Spiel ein.",
+            ),
+            style=discord.TextStyle.paragraph,
+            max_length=4000,
+        )
+        self.add_item(
+            discord.ui.Label(
+                text=phrase(language, "Share text", "Teilen-Text"), component=self.share
+            )
+        )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await self.bot.submit_result_form(interaction, self.panel_id, self.share.value)
 
 
 def player_name(value: str) -> str:
@@ -308,13 +381,13 @@ def player_stats_embed(stats: dict, display_name: str, language="en") -> discord
             f"**{stats['days_played']}/{stats['finalized_days']}** days played · "
             f"**{stats['daily_wins']}** daily wins\n"
             f"**{stats['points']}** total points · **{average:.1f}** points per played day\n"
-            f"🔥 **{stats['streak']['current']}** current streak · "
+            f"🔥 **{stats['streak']['current']}** current weekly streak · "
             f"**{stats['streak']['best']}** best\n"
             f"Last played: {stats['last_day']}",
             f"**{stats['days_played']}/{stats['finalized_days']}** Tage gespielt · "
             f"**{stats['daily_wins']}** Tagessiege\n"
             f"**{stats['points']}** Punkte gesamt · **{average:.1f}** Punkte je Spieltag\n"
-            f"🔥 **{stats['streak']['current']}** aktuelle Serie · "
+            f"🔥 **{stats['streak']['current']}** aktuelle Wochenserie · "
             f"**{stats['streak']['best']}** Rekord\n"
             f"Zuletzt gespielt: {stats['last_day']}",
         )
@@ -358,11 +431,13 @@ def player_stats_embed(stats: dict, display_name: str, language="en") -> discord
                 language,
                 f"**{data['played']}** played · **{data['solved']}** solved · "
                 f"**{data['wins']}** wins\n"
-                f"🔥 {data['streak']['current']} current · {data['streak']['best']} best\n"
+                f"🔥 Weekly streak: {data['streak']['current']} current · "
+                f"{data['streak']['best']} best\n"
                 f"{data['points']} pts · avg {average} · best {best}",
                 f"**{data['played']}** gespielt · **{data['solved']}** geschafft · "
                 f"**{data['wins']}** Siege\n"
-                f"🔥 {data['streak']['current']} aktuell · {data['streak']['best']} Rekord\n"
+                f"🔥 Wochenserie: {data['streak']['current']} aktuell · "
+                f"{data['streak']['best']} Rekord\n"
                 f"{data['points']} Pkt. · Ø {average} · Bestwert {best}",
             )
         embed.add_field(name=GAME_TITLES[game], value=value, inline=False)

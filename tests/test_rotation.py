@@ -42,18 +42,19 @@ def submit(store, cfg, share, day=DAY, user=1, hour=12):
 
 
 def test_rotation_inheritance_and_streaks(store, config):
-    preceding, returning = DAY - timedelta(days=1), DAY + timedelta(days=2)
-    store.set_rotation(0, DAY, WIKI_LINEUP, actor_id=1)
-    store.set_rotation(config.guild_id, DAY, DEFAULT_GAMES, actor_id=2)
-    store.set_rotation(config.guild_id, DAY + timedelta(days=1), None, actor_id=2)
+    monday = date(2026, 11, 23)
+    preceding, returning = monday - timedelta(days=1), monday + timedelta(weeks=1)
+    store.set_rotation(0, monday, WIKI_LINEUP, actor_id=1)
+    store.set_rotation(config.guild_id, monday, DEFAULT_GAMES, actor_id=2)
+    store.set_rotation(config.guild_id, monday + timedelta(days=1), None, actor_id=2)
     store.set_rotation(0, returning, DEFAULT_GAMES, actor_id=1)
 
     local, worldwide = store.rotation(config.guild_id), store.rotation()
     assert worldwide.games_on(preceding) == DEFAULT_GAMES
-    assert worldwide.games_on(DAY) == WIKI_LINEUP
-    assert local.games_on(DAY) == DEFAULT_GAMES
-    assert local.next_change(DAY) == DAY + timedelta(days=1)
-    assert local.games_on(DAY + timedelta(days=1)) == WIKI_LINEUP
+    assert worldwide.games_on(monday) == WIKI_LINEUP
+    assert local.games_on(monday) == DEFAULT_GAMES
+    assert local.next_change(monday) == monday + timedelta(days=1)
+    assert local.games_on(monday + timedelta(days=1)) == WIKI_LINEUP
     assert local.games_on(returning) == DEFAULT_GAMES
     assert local.games_between(preceding, returning) == (*DEFAULT_GAMES, Game.WIKI)
     assert streak_lengths({preceding, returning}, returning, worldwide, Game.METAZOOA) == {

@@ -82,9 +82,11 @@ sequenceDiagram
     Bot->>Discord: Send compact embed and optional browser links
 ```
 
-`bot.py` listens to configured results channels and its saved daily results threads
-for score ingestion. `parsers.py`
-recognizes five Share formats. Scores are self-reported. For Wiki Game, the bot
+New servers default to panel mode. **Submit result** opens a private form.
+The bot checks that the interaction belongs to the current server, channel,
+and daily panel before accepting a submission. Forms and Share messages in
+results channels or daily threads use the same five parsers and scoring rules.
+Scores are self-reported. For Wiki Game, the bot
 checks the start and target against the official route for the competition date.
 `calendar.py` maps numbered puzzles to competition dates and applies the guild's
 cutoff. `service.py` checks the dated lineup, puzzle identity, and whether the
@@ -113,10 +115,16 @@ because Discord history no longer contains their original content.
 
 ## Daily posting
 
-The bot's `daily_tick` runs every 30 seconds. For a midnight cutoff in
-`Europe/Berlin`, the sequence is:
+The bot's `daily_tick` runs every 30 seconds. In panel mode it builds the
+server's combined standings from the active day's results. The panel shows
+the first five players with their shared ranks and points. Each server has
+its own cached panel content. After a restart the bot refreshes the saved
+message in place. Subsequent ticks skip Discord edits when nothing changed.
 
-1. In thread mode, at the **00:00** cutoff, create today's parent prompt and its
+For a midnight cutoff in `Europe/Berlin`, the posting schedule is as follows.
+
+1. At **00:00**, panel mode posts today's challenge and pins it when permitted.
+   In thread mode, create today's parent prompt and its
    public results thread. Pin the prompt in the parent channel and one guide
    with links and submission instructions in the thread. Remove the previous
    bot-owned parent pin. Recover early parent-channel messages posted while

@@ -10,17 +10,20 @@ from daily_games.streaks import (
 )
 
 
-def test_streaks_count_once_per_day_and_survive_open_day():
-    first = date(2026, 11, 13)
-    days = {first, first + timedelta(days=1), first + timedelta(days=3)}
-    assert streak_lengths(days, first + timedelta(days=1)) == {"current": 2, "best": 2}
-    assert streak_lengths(days, first + timedelta(days=2)) == {"current": 2, "best": 2}
-    assert streak_lengths(days, first + timedelta(days=3)) == {"current": 1, "best": 2}
-    assert streak_lengths(days, first + timedelta(days=5)) == {"current": 0, "best": 2}
+def test_streaks_count_distinct_weeks_and_survive_an_open_week():
+    sunday = date(2026, 11, 15)
+    monday = sunday + timedelta(days=1)
+    days = {sunday - timedelta(days=2), sunday, monday}
+    assert streak_lengths(days, sunday) == {"current": 1, "best": 1}
+    assert streak_lengths(days, monday) == {"current": 2, "best": 2}
+    assert streak_lengths(days, monday + timedelta(days=13)) == {"current": 2, "best": 2}
+    assert streak_lengths(days, monday + timedelta(weeks=2)) == {"current": 0, "best": 2}
+    later = monday + timedelta(weeks=2)
+    assert streak_lengths(days | {later}, later) == {"current": 1, "best": 2}
 
 
 def test_game_streaks_include_failures_but_not_missing_games():
-    first = date(2026, 11, 13)
+    first = date(2026, 11, 15)
     snapshots = [
         {
             "day": first.isoformat(),
@@ -31,7 +34,7 @@ def test_game_streaks_include_failures_but_not_missing_games():
             "rows": [{"user_id": 7, "games": {"metazooa": {"solved": False}}}],
         },
     ]
-    summary = streak_summaries(snapshots, first + timedelta(days=2))[7]
+    summary = streak_summaries(snapshots, first + timedelta(days=8))[7]
     assert summary["all"] == {"current": 2, "best": 2}
     assert summary["timeguessr"] == {"current": 0, "best": 1}
     assert summary["metazooa"] == {"current": 1, "best": 1}
@@ -60,17 +63,20 @@ def test_long_outage_survives_restart_and_short_restart_does_not_pause_dates(sto
 
 
 def test_outage_preserves_runs_and_counts_accepted_play(store, config):
-    first = date(2026, 11, 19)
-    days = {first, first + timedelta(days=2), first + timedelta(days=4)}
-    pauses = {first + timedelta(days=offset) for offset in (1, 2, 3)}
-    assert streak_lengths(days, first + timedelta(days=4), paused_days=pauses) == {
+    first = date(2026, 11, 16)
+    offline = first + timedelta(weeks=1)
+    returned = first + timedelta(weeks=2)
+    days = {first, returned}
+    pauses = {offline + timedelta(days=offset) for offset in range(7)}
+    rotation = store.rotation(config.guild_id)
+    assert streak_lengths(days, returned, paused_days=pauses) == {"current": 2, "best": 2}
+    assert streak_lengths(days | {offline}, returned, paused_days=pauses) == {
         "current": 3,
         "best": 3,
     }
-    rotation = store.rotation(config.guild_id)
     assert streak_lengths(
-        days, first + timedelta(days=6), rotation, Game.METAZOOA, paused_days=pauses
-    ) == {"current": 0, "best": 3}
+        days, returned, rotation, Game.METAZOOA, paused_days=pauses - {offline}
+    ) == {"current": 1, "best": 1}
 
 
 def test_streak_reaction_milestones():

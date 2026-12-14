@@ -321,6 +321,17 @@ def test_additive_schema_preserves_old_scores(tmp_path, config):
         old.db.execute("DROP TABLE daily_prompts")
         old.db.execute("DELETE FROM schema_version WHERE version=3")
         old.db.execute("DELETE FROM schema_version WHERE version=4")
+        old.db.execute("DROP TABLE result_modes")
+        old.db.execute("""
+            CREATE TABLE result_modes (
+                guild_id INTEGER NOT NULL REFERENCES servers(guild_id),
+                effective_day TEXT NOT NULL,
+                mode TEXT NOT NULL CHECK(mode IN ('channel', 'thread')),
+                PRIMARY KEY(guild_id, effective_day)
+            )
+        """)
+        old.db.execute("DELETE FROM schema_version WHERE version=10")
+    old.set_result_mode(100, DAY, "thread", actor_id=1)
     before = old.board(100, DAY)["snapshot"]
     old.close()
     upgraded = Store(path)
@@ -328,7 +339,11 @@ def test_additive_schema_preserves_old_scores(tmp_path, config):
         assert upgraded.board(100, DAY)["snapshot"] == before
         assert upgraded.details(100, DAY) is None
         assert upgraded.prompt(100, DAY) is None
-        assert upgraded.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 9
+        assert upgraded.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 10
+        assert upgraded.mode_for_day(100, DAY) == "thread"
+        tomorrow = DAY + timedelta(days=1)
+        upgraded.set_result_mode(100, tomorrow, "panel", actor_id=1)
+        assert upgraded.mode_for_day(100, tomorrow) == "panel"
     finally:
         upgraded.close()
 
@@ -389,6 +404,6 @@ def test_prompt_retry_upgrade_preserves_existing_delivery_state(tmp_path, config
         assert upgraded.prompt(100, DAY)["retry_at"] is None
         assert upgraded.prompt(100, DAY)["guide_message_id"] is None
         assert upgraded.prompt(100, DAY)["guide_pinned"] == 0
-        assert upgraded.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 9
+        assert upgraded.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 10
     finally:
         upgraded.close()

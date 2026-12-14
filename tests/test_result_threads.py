@@ -9,6 +9,7 @@ from daily_games.bot import CompetitionCommands, DailyGamesBot, compact_announce
 from daily_games.calendar import active_day
 from daily_games.models import Game
 from daily_games.presentation import make_snapshot
+from daily_games.public_links import configure, leaderboard_links
 
 from .conftest import TIMEGUESSR
 from .test_discord_flow import incoming
@@ -199,7 +200,12 @@ async def test_dailyhelp_points_to_the_current_thread_in_german(thread_server, s
     assert "<#12345>" in embed.description
 
 
-async def test_initial_setup_can_start_in_thread_mode(thread_server, store):
+@pytest.mark.parametrize(
+    ("requested_mode", "expected_mode"), [(None, "panel"), ("thread", "thread")]
+)
+async def test_initial_setup_supports_panel_and_thread_modes(
+    thread_server, store, requested_mode, expected_mode
+):
     cog = CompetitionCommands(thread_server.bot)
     guild = SimpleNamespace(id=101, me=SimpleNamespace(id=123))
     parent = MagicMock(spec=discord.TextChannel)
@@ -207,11 +213,82 @@ async def test_initial_setup_can_start_in_thread_mode(thread_server, store):
     parent.permissions_for.return_value = discord.Permissions.all()
     guild.get_channel = lambda channel_id: parent if channel_id == parent.id else None
     ctx = SimpleNamespace(guild=guild, author=SimpleNamespace(id=1), send=AsyncMock())
-    await cog.setup.callback(cog, ctx, parent, None, None, None, None, "thread")
+    await cog.setup.callback(cog, ctx, parent, None, None, None, None, requested_mode)
     cfg = store.config(guild.id)
     assert cfg is not None
-    assert store.mode_for_day(guild.id, cfg.started_day) == "thread"
-    assert "Results mode:** thread" in ctx.send.await_args.kwargs["embed"].description
+    assert store.mode_for_day(guild.id, cfg.started_day) == expected_mode
+    assert f"Results mode:** {expected_mode}" in ctx.send.await_args.kwargs["embed"].description
+
+
+async def test_panel_updates_top_five_and_links_server_board(
+    thread_server, store, config, message_time, tmp_path, monkeypatch
+):
+    bot, channel = thread_server.bot, thread_server.parent
+    monkeypatch.setattr(bot, "daily_reset", AsyncMock(return_value=None))
+    store.set_result_mode(config.guild_id, DAY, "panel", actor_id=1)
+    store.set_presentation(config.guild_id, actor_id=1, language="de")
+    cfg = store.config(config.guild_id)
+    database = tmp_path / "test.sqlite3"
+    configure(database, "https://example.org")
+    await bot.publish_panel_locked(cfg, DAY, message_time)
+    message = next(iter(thread_server.state.messages.values()))
+    assert message.embeds[0].fields[-1].value == "Noch keine Ergebnisse."
+    view = channel.send.await_args.kwargs["view"]
+    assert view.submit_result.style == discord.ButtonStyle.primary
+    assert view.my_dashboard.style == discord.ButtonStyle.secondary
+    games = [item for item in view.children if item.row == 0]
+    assert len({str(item.emoji) for item in games if item.emoji}) == len(games)
+    link = next(item for item in view.children if item.label == "Live-Rangliste")
+    assert link.url == leaderboard_links(database, cfg.guild_id, "Test", str(DAY), "all")["server"]
+
+    for i in range(6):
+        result = incoming(cfg, message_time, message_id=800 + i)
+        result.author.id = 100 + i
+        result.author.display_name = f"Player {i}"
+        await bot.ingest(result, cfg, feedback=False)
+    for seconds in (30, 60):
+        await bot.publish_panel_locked(cfg, DAY, message_time + timedelta(seconds=seconds))
+    field = message.embeds[0].fields[-1]
+    assert field.name == "Top 5 heute"
+    assert len(field.value.splitlines()) == 5
+    assert field.value.count("🥇") == 5
+    assert "Player 0" in field.value and "Player 5" not in field.value
+    message.edit.assert_awaited_once()
+    channel.send.assert_awaited_once()
+
+
+async def test_panel_reconciles_a_sent_message_and_posts_final_details_inline(
+    thread_server, store, config, monkeypatch
+):
+    bot, channel, board = thread_server.bot, thread_server.parent, thread_server.board
+    now = datetime(2026, 11, 13, 0, tzinfo=UTC)
+    monkeypatch.setattr(bot, "daily_reset", AsyncMock(return_value=now + timedelta(hours=8)))
+    store.set_result_mode(config.guild_id, DAY, "panel", actor_id=1)
+    await bot.publish_panel_locked(config, DAY, now)
+    sent = channel.send.await_args.kwargs
+    assert sent["embed"].title == f"Daily challenges · {DAY}"
+    view = sent["view"]
+    assert view.is_persistent()
+    assert [child.label for child in view.children if child.url] == [
+        "TimeGuessr", "Size It Up", "Metazooa"
+    ]
+    prompt = store.prompt(config.guild_id, DAY)
+    assert prompt["pinned"] == 1
+    assert prompt["thread_id"] is None
+
+    store.mark_prompt_posted(config.guild_id, DAY, None)
+    await bot.publish_panel_locked(config, DAY, now + timedelta(minutes=1))
+    assert store.prompt(config.guild_id, DAY)["message_id"] == prompt["message_id"]
+    channel.send.assert_awaited_once()
+
+    await bot.ingest(incoming(config, now), config, feedback=False)
+    snapshot = make_snapshot(store.results(config.guild_id, DAY), DAY, config)
+    store.freeze(config.guild_id, DAY, config.output_channel_id, snapshot)
+    await bot.publish_locked(config, DAY, now + timedelta(days=1))
+    assert len(board.send.await_args.kwargs["embeds"]) == 3
+    assert store.details(config.guild_id, DAY)["complete"]
+    channel.create_thread.assert_not_awaited()
+    board.create_thread.assert_not_awaited()
 
 
 async def test_scheduler_opens_thread_before_morning(thread_server, store, config, monkeypatch):

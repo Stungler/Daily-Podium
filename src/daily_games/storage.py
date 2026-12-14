@@ -97,7 +97,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS result_modes (
                 guild_id INTEGER NOT NULL REFERENCES servers(guild_id),
                 effective_day TEXT NOT NULL,
-                mode TEXT NOT NULL CHECK(mode IN ('channel', 'thread')),
+                mode TEXT NOT NULL CHECK(mode IN ('channel', 'thread', 'panel')),
                 PRIMARY KEY(guild_id, effective_day)
             );
             CREATE TABLE IF NOT EXISTS game_rotations (
@@ -160,6 +160,20 @@ class Store:
         self.db.execute("INSERT OR IGNORE INTO schema_version VALUES (7)")
         self.db.execute("INSERT OR IGNORE INTO schema_version VALUES (8)")
         self.db.execute("INSERT OR IGNORE INTO schema_version VALUES (9)")
+        if not self.db.execute("SELECT 1 FROM schema_version WHERE version=10").fetchone():
+            with self.db:
+                self.db.execute("ALTER TABLE result_modes RENAME TO previous_result_modes")
+                self.db.execute("""
+                    CREATE TABLE result_modes (
+                        guild_id INTEGER NOT NULL REFERENCES servers(guild_id),
+                        effective_day TEXT NOT NULL,
+                        mode TEXT NOT NULL CHECK(mode IN ('channel', 'thread', 'panel')),
+                        PRIMARY KEY(guild_id, effective_day)
+                    )
+                """)
+                self.db.execute("INSERT INTO result_modes SELECT * FROM previous_result_modes")
+                self.db.execute("DROP TABLE previous_result_modes")
+                self.db.execute("INSERT INTO schema_version VALUES (10)")
         self.db.commit()
 
     def close(self):
@@ -286,8 +300,8 @@ class Store:
         return row[0] if row else "channel"
 
     def set_result_mode(self, guild_id: int, day: date, mode: str, actor_id: int):
-        if mode not in ("channel", "thread"):
-            raise ValueError("Choose channel or thread mode.")
+        if mode not in ("channel", "thread", "panel"):
+            raise ValueError("Choose panel, channel, or thread mode.")
         with self.db:
             self.db.execute(
                 "INSERT INTO result_modes(guild_id,effective_day,mode) VALUES (?,?,?) "
