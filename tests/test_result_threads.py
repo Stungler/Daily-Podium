@@ -273,7 +273,8 @@ async def test_panel_reconciles_a_sent_message_and_posts_final_details_inline(
         "TimeGuessr", "Size It Up", "Metazooa"
     ]
     prompt = store.prompt(config.guild_id, DAY)
-    assert prompt["pinned"] == 1
+    assert prompt["pinned"] == 0
+    thread_server.state.messages[prompt["message_id"]].pin.assert_not_awaited()
     assert prompt["thread_id"] is None
 
     store.mark_prompt_posted(config.guild_id, DAY, None)
@@ -289,6 +290,43 @@ async def test_panel_reconciles_a_sent_message_and_posts_final_details_inline(
     assert store.details(config.guild_id, DAY)["complete"]
     channel.create_thread.assert_not_awaited()
     board.create_thread.assert_not_awaited()
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_panel_closes_in_place_unless_deleted(
+    thread_server, store, config, monkeypatch, deleted
+):
+    bot, channel = thread_server.bot, thread_server.parent
+    now = datetime(2026, 11, 13, 0, tzinfo=UTC)
+    monkeypatch.setattr(bot, "daily_reset", AsyncMock(return_value=None))
+    store.set_result_mode(config.guild_id, DAY, "panel", actor_id=1)
+    await bot.publish_panel_locked(config, DAY, now)
+    panel_id = store.prompt(config.guild_id, DAY)["message_id"]
+    edit = AsyncMock()
+    channel.get_partial_message.return_value = SimpleNamespace(id=panel_id, edit=edit)
+    if deleted:
+        edit.side_effect = discord.NotFound(SimpleNamespace(status=404, reason="gone"), "gone")
+        channel.send.side_effect = None
+        channel.send.return_value = SimpleNamespace(id=9999)
+    await bot.ingest(incoming(config, now), config, feedback=False)
+    snapshot = make_snapshot(store.results(config.guild_id, DAY), DAY, config)
+    store.freeze(config.guild_id, DAY, channel.id, snapshot)
+    tomorrow = now + timedelta(days=1)
+    for _ in range(2):
+        await bot.publish_locked(config, DAY, tomorrow)
+    channel.get_partial_message.assert_called_once_with(panel_id)
+    edit.assert_awaited_once()
+    assert edit.await_args.kwargs["view"] is None
+    assert len(edit.await_args.kwargs["embeds"]) == 3
+    assert store.board(config.guild_id, DAY)["message_id"] == (9999 if deleted else panel_id)
+    assert channel.send.await_count == (2 if deleted else 1)
+    assert store.details(config.guild_id, DAY)["complete"]
+    if not deleted:
+        await bot.publish_panel_locked(config, tomorrow.date(), tomorrow)
+        assert channel.send.await_count == 2
+        fields = channel.send.await_args.kwargs["embed"].fields
+        assert "🥇" in fields[-2].value
+        assert fields[-1].value == "No results yet."
 
 
 async def test_scheduler_opens_thread_before_morning(thread_server, store, config, monkeypatch):

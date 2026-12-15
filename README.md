@@ -52,7 +52,7 @@ Use the install link for each server and check channel permissions.
 
 - Grant **View Channels**, **Send Messages**, **Read Message History**, and **Embed Links**.
 - Grant **Add Reactions** for confirmations and **Manage Messages** to hide link previews.
-- For daily pins and threads, grant **Pin Messages**, **Create Public Threads**,
+- For thread mode, grant **Pin Messages**, **Create Public Threads**,
   and **Send Messages in Threads**.
 
 ### Local setup
@@ -119,8 +119,11 @@ earliest accepted result across servers per game in that day’s global lineup.
 With **Manage Server**, use `!result_mode panel`, `!result_mode channel`, or
 `!result_mode thread` to switch modes at the next cutoff.
 
-- **Panel** posts game links, a submission form, and a live top five at cutoff.
-  Players can also paste results in the channel.
+- **Panel** (default) posts one unpinned form per day with game links, yesterday's
+  podium once scoring finishes, and today's live top five. Players can also paste
+  results in the channel. When the board and results channels are the same,
+  the bot replaces the closed form with final standings in place. A deleted
+  form or a separate board channel gets a separate standings post.
 - **Channel** accepts Share messages directly. Game links appear at or after
   08:05 local time, with a possible delay if TimeGuessr hasn’t reset.
 

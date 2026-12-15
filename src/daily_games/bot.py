@@ -110,7 +110,8 @@ def closed_panel_message(cfg: ServerConfig | None) -> str:
 
 
 def panel_embed(
-    cfg: ServerConfig, day: date, now: datetime, lineup, reset: datetime | None, rows=()
+    cfg: ServerConfig, day: date, now: datetime, lineup, reset: datetime | None, rows=(),
+    yesterday=(),
 ) -> discord.Embed:
     language = cfg.language
     deadline = closes_at(day, cfg)
@@ -157,6 +158,16 @@ def panel_embed(
     )
     points = phrase(language, "pts", "Pkt.")
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    podium = [row for row in yesterday if row["rank"] in medals and row["total"] > 0]
+    if podium:
+        names = [f"{medals[row['rank']]} {player_name(row['name'])}" for row in podium[:5]]
+        if len(podium) > len(names):
+            names.append(f"+{len(podium) - len(names)}")
+        embed.add_field(
+            name=phrase(language, "Yesterday’s podium", "Podium von gestern"),
+            value=" · ".join(names),
+            inline=False,
+        )
     standings = "\n".join(
         f"{medals.get(row['rank'], str(row['rank']) + '.')} "
         f"{player_name(row['name'])} · **{row['total']} {points}**"
@@ -1239,16 +1250,34 @@ class DailyGamesBot(commands.Bot):
                     footer = embed.footer.text or ""
                     if footer.startswith(marker + " · page ") or footer in planned_footers:
                         found[footer] = message.id
-        if not board["attempted_at"]:
-            self.store.mark_attempt(cfg.guild_id, day, now)
         last_id = None
-        if can_bundle and embeds[0].footer.text not in found:
+        # An edit can be retried safely. Reserve attempted_at for separate sends.
+        if (
+            mode == "panel"
+            and prompt is not None
+            and prompt["message_id"]
+            and prompt["output_channel_id"] == channel.id
+            and not board["attempted_at"]
+        ):
+            panel = channel.get_partial_message(prompt["message_id"])
+            try:
+                await panel.edit(
+                    embeds=bundle if can_bundle else embeds,
+                    view=None,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                last_id = panel.id
+            except discord.NotFound:
+                log.info("Panel deleted, sending final standings for %s", day)
+        if last_id is None and not board["attempted_at"]:
+            self.store.mark_attempt(cfg.guild_id, day, now)
+        if last_id is None and can_bundle and embeds[0].footer.text not in found:
             message = await channel.send(
                 embeds=bundle, allowed_mentions=discord.AllowedMentions.none(), silent=True
             )
             last_id = message.id
             found.update({embed.footer.text: message.id for embed in bundle})
-        else:
+        elif last_id is None:
             for embed in embeds:
                 footer = embed.footer.text
                 if footer in found:
@@ -1345,7 +1374,6 @@ class DailyGamesBot(commands.Bot):
         channel = self.get_channel(prompt["output_channel_id"])
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != cfg.guild_id:
             raise ValueError("Daily challenge channel is unavailable.")
-        permissions = channel.permissions_for(channel.guild.me)
         message_id = prompt["message_id"]
         message = None
         lineup = self.store.rotation(cfg.guild_id).games_on(day)
@@ -1354,7 +1382,9 @@ class DailyGamesBot(commands.Bot):
             self.panel_resets[cfg.guild_id] = (day, await self.daily_reset(cfg, day, now))
         reset = self.panel_resets[cfg.guild_id][1]
         snapshot = make_snapshot(self.store.results(cfg.guild_id, day), day, cfg, lineup)
-        embed = panel_embed(cfg, day, now, lineup, reset, snapshot["rows"])
+        previous = self.store.board(cfg.guild_id, day - timedelta(days=1))
+        yesterday = json.loads(previous["snapshot"])["rows"] if previous else ()
+        embed = panel_embed(cfg, day, now, lineup, reset, snapshot["rows"], yesterday)
         database = self.store.db.execute("PRAGMA database_list").fetchone()[2]
         links = (
             leaderboard_links(
@@ -1396,12 +1426,6 @@ class DailyGamesBot(commands.Bot):
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             self.panel_content[cfg.guild_id] = (message_id, content)
-        can_pin = getattr(permissions, "pin_messages", permissions.manage_messages)
-        if not prompt["pinned"] and can_pin:
-            message = message or await channel.fetch_message(message_id)
-            if not message.pinned:
-                await message.pin(reason="Current Daily Podium challenges")
-            self.store.mark_prompt_flag(cfg.guild_id, day, "pinned")
         await self.unpin_previous_prompts_locked(cfg.guild_id, day)
 
     async def publish_thread_prompt_safely(self, cfg: ServerConfig, day: date, now: datetime):
