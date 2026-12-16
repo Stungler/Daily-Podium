@@ -6,13 +6,15 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from .models import Game, ServerConfig, Submission
+from .queries import config_from_row, frozen_boards, results_for
 from .rotation import Rotation, validate_lineup
 from .wiki_daily import route_key
 
 
 class Store:
     def __init__(self, path: str | Path):
-        if str(path) != ":memory:":
+        self.path = Path(path).resolve() if str(path) != ":memory:" else None
+        if self.path:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=10)
         self.db.row_factory = sqlite3.Row
@@ -199,26 +201,12 @@ class Store:
                 (now.isoformat(),),
             )
 
-    @staticmethod
-    def _config(row: sqlite3.Row) -> ServerConfig:
-        return ServerConfig(
-            row["guild_id"],
-            row["input_channel_id"],
-            row["output_channel_id"],
-            row["timezone"],
-            row["cutoff"],
-            row["scoring"],
-            date.fromisoformat(row["started_day"]),
-            row["language"],
-            row["announcement_style"],
-        )
-
     def config(self, guild_id: int) -> ServerConfig | None:
         row = self.db.execute("SELECT * FROM servers WHERE guild_id=?", (guild_id,)).fetchone()
-        return self._config(row) if row else None
+        return config_from_row(row) if row else None
 
     def configs(self) -> list[ServerConfig]:
-        return [self._config(row) for row in self.db.execute("SELECT * FROM servers")]
+        return [config_from_row(row) for row in self.db.execute("SELECT * FROM servers")]
 
     def configure(self, config: ServerConfig, actor_id: int):
         old = self.config(config.guild_id)
@@ -385,36 +373,30 @@ class Store:
         return cursor.rowcount == 1
 
     def results(self, guild_id: int, day: date) -> list[Submission]:
-        rows = self.db.execute(
-            "SELECT * FROM submissions WHERE guild_id=? AND day=? AND voided=0 "
-            "ORDER BY submitted_at, message_id",
-            (guild_id, day.isoformat()),
-        )
-        return [
-            Submission(
-                row["guild_id"],
-                row["user_id"],
-                row["display_name"],
-                Game(row["game"]),
-                row["puzzle"],
-                date.fromisoformat(row["day"]),
-                row["score"],
-                bool(row["solved"]),
-                row["message_id"],
-                row["channel_id"],
-                datetime.fromisoformat(row["submitted_at"]),
-                row["elapsed_seconds"],
-            )
-            for row in rows
-        ]
+        return results_for(self.db, guild_id, day)
 
-    def player_game_days(self, guild_id: int, user_id: int, game: Game, through: date) -> set[date]:
-        rows = self.db.execute(
-            "SELECT day FROM submissions WHERE guild_id=? AND user_id=? AND game=? "
+    def player_days(self, guild_id: int, users: list[int], through: date) -> dict[int, set[date]]:
+        """Read participation for the visible players in one query."""
+        days = {user: set() for user in users}
+        if users:
+            placeholders = ",".join("?" for _ in users)
+            for user, day in self.db.execute(
+                "SELECT DISTINCT user_id, day FROM submissions WHERE guild_id=? "
+                f"AND day<=? AND voided=0 AND user_id IN ({placeholders})",
+                (guild_id, through.isoformat(), *users),
+            ):
+                days[user].add(date.fromisoformat(day))
+        return days
+
+    def days_by_game(self, guild_id: int, user_id: int, through: date) -> dict[Game, set[date]]:
+        days = {game: set() for game in Game}
+        for game, day in self.db.execute(
+            "SELECT game, day FROM submissions WHERE guild_id=? AND user_id=? "
             "AND day<=? AND voided=0",
-            (guild_id, user_id, game.value, through.isoformat()),
-        )
-        return {date.fromisoformat(row[0]) for row in rows}
+            (guild_id, user_id, through.isoformat()),
+        ):
+            days[Game(game)].add(date.fromisoformat(day))
+        return days
 
     def board(self, guild_id: int, day: date) -> sqlite3.Row | None:
         return self.db.execute(
@@ -542,13 +524,7 @@ class Store:
         return row[0] if row else None
 
     def finalized_snapshots(self, guild_id: int, start: date, end: date) -> list[dict]:
-        return [
-            json.loads(row[0])
-            for row in self.db.execute(
-                "SELECT snapshot FROM boards WHERE guild_id=? AND day BETWEEN ? AND ? ORDER BY day",
-                (guild_id, start.isoformat(), end.isoformat()),
-            )
-        ]
+        return frozen_boards(self.db, guild_id, end, start)
 
     def details(self, guild_id: int, day: date) -> sqlite3.Row | None:
         return self.db.execute(

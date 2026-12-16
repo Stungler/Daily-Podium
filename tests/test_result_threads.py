@@ -5,8 +5,10 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from daily_games.bot import CompetitionCommands, DailyGamesBot, compact_announcement_embed
+from daily_games.bot import CompetitionCommands, DailyGamesBot
 from daily_games.calendar import active_day
+from daily_games.discord_views import MAUVE
+from daily_games.embeds import compact_announcement_embed
 from daily_games.models import Game
 from daily_games.presentation import make_snapshot
 from daily_games.public_links import configure, leaderboard_links
@@ -48,7 +50,12 @@ async def thread_server(store, config):
 
     async def send_parent(**kwargs):
         embed = kwargs["embed"]
-        day = date.fromisoformat(embed.footer.text.rsplit(":", 1)[1])
+        if "view" in kwargs and ", " in embed.title:
+            day = datetime.strptime(embed.title.split(", ")[1], "%d.%m.%Y").date()
+        elif "view" in kwargs:
+            day = date.fromisoformat(embed.title.split(" · ")[1])
+        else:
+            day = date.fromisoformat(embed.footer.text.rsplit(":", 1)[1])
         message_id = discord.utils.time_snowflake(datetime.combine(day, datetime.min.time(), UTC))
         message = SimpleNamespace(
             id=message_id,
@@ -228,11 +235,23 @@ async def test_panel_updates_top_five_and_links_server_board(
     store.set_result_mode(config.guild_id, DAY, "panel", actor_id=1)
     store.set_presentation(config.guild_id, actor_id=1, language="de")
     cfg = store.config(config.guild_id)
+    bot.lpwg_guild_id = cfg.guild_id
     database = tmp_path / "test.sqlite3"
     configure(database, "https://example.org")
     await bot.publish_panel_locked(cfg, DAY, message_time)
     message = next(iter(thread_server.state.messages.values()))
-    assert message.embeds[0].fields[-1].value == "Noch keine Ergebnisse."
+    embed = message.embeds[0]
+    assert embed.title == "Daily Games · Freitag, 13.11.2026"
+    assert embed.color.value == 0xF0B232
+    assert "footer" not in embed.to_dict() and not embed.fields
+    cutoff = int(datetime(2026, 11, 13, 23, tzinfo=UTC).timestamp())
+    assert embed.description == (
+        "Teilen-Text kopieren und in **Ergebnis einreichen** einfügen.\n\n"
+        f"`Abgabefrist ` <t:{cutoff}:R> *(00:00 Uhr)*\n"
+        "`Wochenserie ` 1 Ergebnis pro Woche hält deine Serie\n\n"
+        "**Top 5 der Woche**\nNoch keine Einträge diese Woche."
+    )
+    assert [len(label) for label in embed.description.split("`")[1::2]] == [12, 12]
     view = channel.send.await_args.kwargs["view"]
     assert view.submit_result.style == discord.ButtonStyle.primary
     assert view.my_dashboard.style == discord.ButtonStyle.secondary
@@ -248,17 +267,15 @@ async def test_panel_updates_top_five_and_links_server_board(
         await bot.ingest(result, cfg, feedback=False)
     for seconds in (30, 60):
         await bot.publish_panel_locked(cfg, DAY, message_time + timedelta(seconds=seconds))
-    field = message.embeds[0].fields[-1]
-    assert field.name == "Top 5 heute"
-    assert len(field.value.splitlines()) == 5
-    assert field.value.count("🥇") == 5
-    assert "Player 0" in field.value and "Player 5" not in field.value
+    rows = message.embeds[0].description.split("**Top 5 der Woche**\n")[1].splitlines()
+    assert rows == [f"` 1. ` **Player {i}** · **1 Pkt.** 🔥 1" for i in range(5)]
     message.edit.assert_awaited_once()
     channel.send.assert_awaited_once()
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 async def test_panel_reconciles_a_sent_message_and_posts_final_details_inline(
-    thread_server, store, config, monkeypatch
+    thread_server, store, config, monkeypatch, legacy
 ):
     bot, channel, board = thread_server.bot, thread_server.parent, thread_server.board
     now = datetime(2026, 11, 13, 0, tzinfo=UTC)
@@ -270,15 +287,26 @@ async def test_panel_reconciles_a_sent_message_and_posts_final_details_inline(
     view = sent["view"]
     assert view.is_persistent()
     assert [child.label for child in view.children if child.url] == [
-        "TimeGuessr", "Size It Up", "Metazooa"
+        "TimeGuessr",
+        "Size It Up",
+        "Metazooa",
     ]
     prompt = store.prompt(config.guild_id, DAY)
     assert prompt["pinned"] == 0
     thread_server.state.messages[prompt["message_id"]].pin.assert_not_awaited()
     assert prompt["thread_id"] is None
 
+    message = thread_server.state.messages[prompt["message_id"]]
+    if legacy:
+        message.embeds = [
+            discord.Embed(title="Legacy").set_footer(
+                text=f"daily-games-prompt:{config.guild_id}:{DAY}"
+            )
+        ]
+    bot.panel_content.clear()
     store.mark_prompt_posted(config.guild_id, DAY, None)
     await bot.publish_panel_locked(config, DAY, now + timedelta(minutes=1))
+    assert message.embeds[0].footer.text is None
     assert store.prompt(config.guild_id, DAY)["message_id"] == prompt["message_id"]
     channel.send.assert_awaited_once()
 
@@ -324,9 +352,8 @@ async def test_panel_closes_in_place_unless_deleted(
     if not deleted:
         await bot.publish_panel_locked(config, tomorrow.date(), tomorrow)
         assert channel.send.await_count == 2
-        fields = channel.send.await_args.kwargs["embed"].fields
-        assert "🥇" in fields[-2].value
-        assert fields[-1].value == "No results yet."
+        embed = channel.send.await_args.kwargs["embed"]
+        assert "**1.** **Player** · **1 pts** 🔥 1" in embed.fields[-1].value
 
 
 async def test_scheduler_opens_thread_before_morning(thread_server, store, config, monkeypatch):
@@ -771,3 +798,34 @@ def test_thread_mode_requires_pin_permission(thread_server):
 
     with pytest.raises(commands.BadArgument, match="pin_messages"):
         CompetitionCommands.check_thread_permissions(thread_server.parent, thread_server.guild.me)
+
+
+@pytest.mark.parametrize("theme_id", [None, 999, 100])
+async def test_panel_theme_is_independent_of_language(
+    thread_server, store, config, message_time, tmp_path, theme_id
+):
+    bot = thread_server.bot
+    bot.lpwg_guild_id = theme_id
+    store.set_presentation(config.guild_id, actor_id=1, language="de")
+    cfg = store.config(config.guild_id)
+    store.set_rotation(cfg.guild_id, DAY, (Game.KRILLION, Game.WIKI, Game.SIZE_IT_UP), actor_id=1)
+    configure(tmp_path / "test.sqlite3", "https://example.org")
+    await bot.publish_panel_locked(cfg, DAY, message_time)
+    sent = thread_server.parent.send.await_args.kwargs
+    embed = sent["embed"]
+    rows = sent["view"].to_components()
+    games = [button["label"] for button in rows[0]["components"]]
+    assert "footer" not in embed.to_dict()
+    if theme_id == cfg.guild_id:
+        assert embed.color.value == 0xF0B232 and not embed.fields
+        assert games == ["The Wiki Game Daily", "Size It Up", "Krillion"]
+    else:
+        assert embed.color.value == MAUVE and embed.title == f"Tagesrätsel · {DAY}"
+        assert embed.fields[-1].name == "Top 5 der Woche"
+        assert games == ["Krillion", "The Wiki Game Daily", "Size It Up"]
+    assert [button["label"] for button in rows[1]["components"]] == [
+        "Ergebnis einreichen",
+        "Meine Übersicht",
+        "Live-Rangliste",
+    ]
+    assert rows[1]["components"][2]["emoji"]["name"] == "🏆"

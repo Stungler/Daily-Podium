@@ -17,17 +17,17 @@ from aiohttp import web
 from dotenv import load_dotenv
 
 from .calendar import active_day, closes_at
-from .dashboard import STATIC, config_from_row, read_database, response_headers, submission_from_row
+from .dashboard import STATIC, read_database, response_headers
 from .models import DEFAULT_GAMES, GAME_TITLES, Game, ServerConfig
 from .periods import period_snapshot, period_start
 from .presentation import game_snapshot, make_snapshot
 from .public_links import configure, ensure_key, read_config, server_slug
+from .queries import config_from_row, frozen_boards, snapshot_for, submission_from_row
 from .rotation import Rotation
 from .service import requested_day
 from .streaks import (
     completed_day_anchor,
     row_streak,
-    server_streak_snapshots,
     streak_pause_days,
     streak_summaries,
 )
@@ -63,26 +63,6 @@ def safe_snapshot(snapshot: dict) -> dict:
             for row in snapshot["rows"]
         ],
     }
-
-
-def snapshot_for(db, cfg, day):
-    lineup = Rotation(db, cfg.guild_id).games_on(day)
-    saved = db.execute(
-        "SELECT snapshot FROM boards WHERE guild_id=? AND day=?", (cfg.guild_id, day.isoformat())
-    ).fetchone()
-    if saved:
-        try:
-            snapshot = json.loads(saved["snapshot"])
-            snapshot.setdefault("lineup", list(lineup))
-            return snapshot, True
-        except json.JSONDecodeError as exc:
-            raise sqlite3.DatabaseError("Invalid saved board.") from exc
-    rows = db.execute(
-        "SELECT * FROM submissions WHERE guild_id=? AND day=? AND voided=0 "
-        "ORDER BY submitted_at, message_id",
-        (cfg.guild_id, day.isoformat()),
-    )
-    return make_snapshot([submission_from_row(row) for row in rows], day, cfg, lineup), False
 
 
 def global_snapshot(db, configs, day):
@@ -204,18 +184,14 @@ def public_data(
         if selected_day in {date.min, date.max}:
             raise ValueError("Invalid date.")
         today = active_day(now, cfg)
-        snapshot, final = (
-            global_snapshot(db, configs, selected_day)
-            if scope == "global"
-            else snapshot_for(db, cfg, selected_day)
-        )
-        streak_boards = (
-            global_streak_snapshots(db, configs, selected_day)
-            if scope == "global"
-            else server_streak_snapshots(db, cfg.guild_id, selected_day)
-        )
-        if not final:
-            streak_boards.append(snapshot)
+        if scope == "global":
+            snapshot, final = global_snapshot(db, configs, selected_day)
+            saved_days = global_streak_snapshots(db, configs, selected_day)
+        else:
+            snapshot, board = snapshot_for(db, cfg, selected_day)
+            final = board is not None
+            saved_days = frozen_boards(db, cfg.guild_id, selected_day)
+        streak_boards = saved_days if final else [*saved_days, snapshot]
         anchor = selected_day if selected_day >= today else completed_day_anchor(selected_day)
         rotation = Rotation(db, cfg.guild_id)
         summaries = streak_summaries(
@@ -236,16 +212,6 @@ def public_data(
                     current += timedelta(days=1)
                 started = GLOBAL_RULES.started_day
             else:
-                saved_days = []
-                for row in db.execute(
-                    "SELECT snapshot FROM boards WHERE guild_id=? AND day BETWEEN ? AND ? "
-                    "ORDER BY day",
-                    (cfg.guild_id, start.isoformat(), selected_day.isoformat()),
-                ):
-                    try:
-                        saved_days.append(json.loads(row["snapshot"]))
-                    except json.JSONDecodeError as exc:
-                        raise sqlite3.DatabaseError("Invalid saved board.") from exc
                 started = cfg.started_day
             period_board = period_snapshot(saved_days, selected_day, started, period, selected_game)
             period_board["rows"] = [

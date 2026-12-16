@@ -72,6 +72,12 @@ Keep it secret and out of Git. Optionally set `DEV_GUILD_ID` to register slash
 commands in one test server. Leave it empty for global registration.
 Prefix commands work in every installed server.
 
+Set `LPWG_GUILD_ID` in the bot's local `.env` to the Discord server ID that
+should use the gold, compact LpWG panel. Restart the bot after changing it.
+Leave it empty for the standard mauve design everywhere. Language, game
+rotation and thread announcement style remain independent. Both designs show
+live weekly standings, personal streaks and a footer-free daily panel.
+
 ```sh
 python -m daily_games
 ```

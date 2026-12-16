@@ -8,9 +8,10 @@ import discord
 import pytest
 from discord.ext import commands
 
-from daily_games.bot import CompetitionCommands, DailyGamesBot, status_embed
+from daily_games.bot import CompetitionCommands, DailyGamesBot
 from daily_games.dashboard import DashboardSettings, read_data
 from daily_games.discord_views import compact_boards
+from daily_games.embeds import status_embed
 from daily_games.models import DEFAULT_GAMES, Game
 from daily_games.parsers import parse_message
 from daily_games.presentation import game_snapshot, make_snapshot
@@ -234,7 +235,7 @@ async def test_global_change_waits_for_date_not_open_on_any_server(store, config
             moment = datetime(2026, 11, 19, 20, tzinfo=UTC)
             return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
 
-    monkeypatch.setattr("daily_games.bot.datetime", Clock)
+    monkeypatch.setattr("daily_games.competition.datetime", Clock)
     store.configure(replace(config, guild_id=101, timezone="Asia/Tokyo"), actor_id=1)
     async with DailyGamesBot(store) as bot:
         cog = CompetitionCommands(bot)

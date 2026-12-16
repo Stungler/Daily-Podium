@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock
 import pytest
 from discord.ext import commands
 
-from daily_games.bot import CompetitionCommands, DailyGamesBot, board_embeds
+from daily_games.bot import CompetitionCommands, DailyGamesBot
+from daily_games.embeds import board_embeds
 from daily_games.models import Game, Submission
 from daily_games.presentation import game_snapshot, make_snapshot
 from daily_games.storage import Store

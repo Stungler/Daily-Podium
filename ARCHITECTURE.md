@@ -116,14 +116,15 @@ because Discord history no longer contains their original content.
 ## Daily posting
 
 The bot's `daily_tick` runs every 30 seconds. In panel mode it builds the
-server's combined standings from the active day's results. The panel shows
-the first five players with their shared ranks and points. Each server has
+server's Monday-to-date standings from frozen daily boards and live results
+for days awaiting finalization. The panel shows the first five players with
+their shared ranks, points and weekly streaks. Each server has
 its own cached panel content. After a restart the bot refreshes the saved
 message in place. Subsequent ticks skip Discord edits when nothing changed.
 
 For a midnight cutoff in `Europe/Berlin`, the posting schedule is as follows.
 
-1. At **00:00**, panel mode posts today's challenge and pins it when permitted.
+1. At **00:00**, panel mode posts today's challenge.
    In thread mode, create today's parent prompt and its
    public results thread. Pin the prompt in the parent channel and one guide
    with links and submission instructions in the thread. Remove the previous
@@ -153,8 +154,10 @@ and `!announcement_style` change only that guild. `result_modes`, `boards`, `boa
 and `daily_prompts` store mode history, delivery state, cursors, attempted times,
 pins, and Discord message IDs. The guide has its own saved message ID and pin
 state, so pinning can be retried without sending another guide. If a send times out after
-Discord accepted it, the bot searches channel or thread history for its unique embed
-footer before retrying. Discord and SQLite cannot make one atomic transaction, so
+Discord accepted it, the bot searches its own recent messages before retrying.
+The daily panel uses a dated title in either language or theme and accepts the
+legacy footer. Buttons validate the persisted panel ID and channel for submissions.
+Other posts retain their delivery markers. Discord and SQLite cannot make one atomic transaction, so
 this reduces duplicate posts but cannot guarantee strict exactly-once delivery under
 every network failure. Old days do not receive backfilled game-links posts.
 
@@ -174,7 +177,10 @@ submissions and snapshots store elapsed seconds separately from steps.
 | File or group | Responsibility and output |
 | --- | --- |
 | `__main__.py` | Loads `.env`, opens SQLite, holds the single-writer file lock, starts the Discord bot |
-| `bot.py` | Gateway events, prefix/slash commands, result reactions, scheduled board/thread/links posts, Discord API calls |
+| `bot.py` | Gateway events, result reactions and scheduled Discord delivery |
+| `competition.py` | Player and administrator slash and prefix commands |
+| `panel.py`, `embeds.py` | Weekly panel, personal dashboard, announcements and final standings |
+| `queries.py` | Shared read-only queries and row mapping for Discord and both dashboards |
 | `i18n.py` | English/German Discord text helpers and parser-feedback translations |
 | `parsers.py`, `models.py` | Share-text parsing and typed game, submission, and guild settings data |
 | `calendar.py`, `service.py` | Puzzle-date mapping, cutoffs, acceptance rules, and result rejection messages |

@@ -10,6 +10,15 @@ from .bot import CommandSyncError, DailyGamesBot
 from .storage import Store
 
 
+def optional_guild_id(key: str) -> int | None:
+    value = os.getenv(key, "").strip()
+    if not value:
+        return None
+    if not value.isdecimal() or int(value) <= 0:
+        raise SystemExit(f"{key} must be a numeric Discord server ID or empty.")
+    return int(value)
+
+
 def main():
     load_dotenv()
     level = os.getenv("LOG_LEVEL", "INFO").upper()
@@ -19,16 +28,13 @@ def main():
         raise SystemExit("Set DISCORD_BOT_TOKEN in your local .env file before starting the bot.")
     database = Path(os.getenv("DATABASE_PATH", "data/daily-games.sqlite3")).resolve()
     database.parent.mkdir(parents=True, exist_ok=True)
-    guild = os.getenv("DEV_GUILD_ID", "").strip()
-    try:
-        guild_id = int(guild) if guild else None
-    except ValueError as exc:
-        raise SystemExit("DEV_GUILD_ID must be a numeric Discord server ID or empty.") from exc
+    guild_id = optional_guild_id("DEV_GUILD_ID")
+    lpwg_id = optional_guild_id("LPWG_GUILD_ID")
     try:
         with FileLock(str(database) + ".lock", timeout=0):
             store = Store(database)
             try:
-                bot = DailyGamesBot(store, guild_id)
+                bot = DailyGamesBot(store, guild_id, lpwg_guild_id=lpwg_id)
                 bot.run(token, log_handler=None)
             finally:
                 store.close()

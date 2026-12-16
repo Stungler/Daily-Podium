@@ -1,6 +1,5 @@
 """Participation streaks from accepted competition dates, independent of scoring."""
 
-import json
 import sqlite3
 from collections.abc import Set
 from datetime import date, datetime, timedelta
@@ -117,20 +116,6 @@ def streak_pause_days(db: sqlite3.Connection, config: ServerConfig, through: dat
 def completed_day_anchor(day: date) -> date:
     """The day after a final board, capped at the date type's upper bound."""
     return day + timedelta(days=1) if day < date.max else day
-
-
-def server_streak_snapshots(db: sqlite3.Connection, guild_id: int, through: date) -> list[dict]:
-    """Read all frozen boards for one server without changing stored snapshots."""
-    snapshots = []
-    for row in db.execute(
-        "SELECT snapshot FROM boards WHERE guild_id=? AND day<=? ORDER BY day",
-        (guild_id, through.isoformat()),
-    ):
-        try:
-            snapshots.append(json.loads(row["snapshot"]))
-        except json.JSONDecodeError as exc:
-            raise sqlite3.DatabaseError("Invalid frozen board.") from exc
-    return snapshots
 
 
 def row_streak(summaries: dict, user_id: int, game: Game | None) -> dict[str, int]:

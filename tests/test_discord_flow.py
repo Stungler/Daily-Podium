@@ -13,10 +13,9 @@ from daily_games.bot import (
     CommandSyncError,
     CompetitionCommands,
     DailyGamesBot,
-    board_embeds,
-    status_embed,
 )
 from daily_games.discord_views import DailyPanel
+from daily_games.embeds import board_embeds, status_embed
 from daily_games.models import Game, ParsedResult
 from daily_games.presentation import make_snapshot
 from daily_games.service import accept_result
@@ -173,7 +172,14 @@ async def test_discord_connection_failure_does_not_report_save_error(
         message.reply.assert_not_awaited()
 
 
-async def test_panel_form_validates_and_records_results_privately(bot, store, config, message_time):
+async def test_panel_form_validates_and_records_results_privately(
+    bot, store, config, message_time, monkeypatch
+):
+    clock = MagicMock(wraps=datetime)
+    clock.now.return_value = message_time
+    monkeypatch.setattr("daily_games.bot.datetime", clock)
+    bot.publish_panel_locked = AsyncMock()
+    bot.lpwg_guild_id = config.guild_id
     day = date(2026, 11, 13)
     panel_id = 777
     store.set_result_mode(config.guild_id, day, "panel", actor_id=1)
@@ -202,11 +208,19 @@ async def test_panel_form_validates_and_records_results_privately(bot, store, co
             edit_original_response=AsyncMock(),
         )
 
+    store.set_presentation(config.guild_id, actor_id=1, language="de")
     first = submission(801)
     form.share._value = TIMEGUESSR
     await form.on_submit(first)
     first.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
-    assert "✅ TimeGuessr" in first.edit_original_response.await_args.kwargs["content"]
+    assert first.edit_original_response.await_args.kwargs["content"].startswith(
+        "`Deine Serie ` 🔥 **1 Woche** *(Status diese Woche: ✅ Aktiv)*\n"
+        "`Diese Woche ` **1 Pkt.** *(Platz #1)*\n\n✅ TimeGuessr"
+    )
+    bot.publish_panel_locked.assert_awaited_once_with(
+        store.config(config.guild_id), day, message_time
+    )
+    store.set_presentation(config.guild_id, actor_id=1, language="en")
     assert store.cursor(config.guild_id) is None
 
     duplicate = submission(802)

@@ -1,6 +1,6 @@
 from datetime import UTC, date, datetime
 
-from daily_games.bot import status_embed
+from daily_games.embeds import status_embed
 from daily_games.timeguessr import parse_current_puzzle, parse_next_reset
 
 

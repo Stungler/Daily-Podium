@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 import ipaddress
-import json
 import logging
 import os
 import sqlite3
@@ -17,15 +16,15 @@ from dotenv import load_dotenv
 
 from .calendar import active_day, closes_at, post_due_at
 from .health import health_path, read_health
-from .models import GAME_TITLES, Game, ServerConfig, Submission
+from .models import GAME_TITLES, Game
 from .periods import period_snapshot, period_start
-from .presentation import game_snapshot, make_snapshot
+from .presentation import game_snapshot
+from .queries import config_from_row, frozen_boards, snapshot_for
 from .rotation import Rotation
 from .service import requested_day
 from .streaks import (
     completed_day_anchor,
     row_streak,
-    server_streak_snapshots,
     streak_pause_days,
     streak_summaries,
 )
@@ -183,38 +182,6 @@ def backup_status(settings: DashboardSettings) -> dict:
     }
 
 
-def config_from_row(row: sqlite3.Row) -> ServerConfig:
-    columns = row.keys()
-    return ServerConfig(
-        row["guild_id"],
-        row["input_channel_id"],
-        row["output_channel_id"],
-        row["timezone"],
-        row["cutoff"],
-        row["scoring"],
-        date.fromisoformat(row["started_day"]),
-        row["language"] if "language" in columns else "en",
-        row["announcement_style"] if "announcement_style" in columns else "standard",
-    )
-
-
-def submission_from_row(row: sqlite3.Row) -> Submission:
-    return Submission(
-        row["guild_id"],
-        row["user_id"],
-        row["display_name"],
-        Game(row["game"]),
-        row["puzzle"],
-        date.fromisoformat(row["day"]),
-        row["score"],
-        bool(row["solved"]),
-        row["message_id"],
-        row["channel_id"],
-        datetime.fromisoformat(row["submitted_at"]),
-        row["elapsed_seconds"] if "elapsed_seconds" in row.keys() else None,
-    )
-
-
 def board_record(row: sqlite3.Row | None) -> dict | None:
     if row is None:
         return None
@@ -285,72 +252,31 @@ def read_data(
         # These helpers add/subtract a day; exclude date extremes up front.
         if selected_day in {date.min, date.max}:
             raise ValueError("Choose a date between 0001-01-02 and 9999-12-30.")
-        rows = db.execute(
-            "SELECT * FROM submissions WHERE guild_id=? AND day=? AND voided=0 "
-            "ORDER BY submitted_at, message_id",
-            (cfg.guild_id, selected_day.isoformat()),
-        ).fetchall()
-        saved_board = db.execute(
-            "SELECT * FROM boards WHERE guild_id=? AND day=?",
-            (cfg.guild_id, selected_day.isoformat()),
-        ).fetchone()
-        if saved_board:
-            try:
-                snapshot = json.loads(saved_board["snapshot"])
-            except json.JSONDecodeError as exc:
-                raise sqlite3.DatabaseError("Invalid frozen board.") from exc
-        else:
-            snapshot = make_snapshot(
-                [submission_from_row(row) for row in rows], selected_day, cfg, lineup
-            )
-        snapshot.setdefault("lineup", list(lineup))
+        snapshot, saved_board = snapshot_for(db, cfg, selected_day, rotation)
         full_snapshot = snapshot
         if selected_game is not None:
             snapshot = game_snapshot(snapshot, selected_game)
-        streak_boards = server_streak_snapshots(db, cfg.guild_id, selected_day)
-        if not saved_board:
-            streak_boards.append(full_snapshot)
+        saved_days = frozen_boards(db, cfg.guild_id, selected_day)
+        streak_boards = saved_days if saved_board else [*saved_days, full_snapshot]
         anchor = selected_day if selected_day >= today else completed_day_anchor(selected_day)
         summaries = streak_summaries(
             streak_boards, anchor, rotation, paused_days=streak_pause_days(db, cfg, selected_day)
         )
         period_board = None
         if period != "day":
-            saved_days = db.execute(
-                "SELECT snapshot FROM boards WHERE guild_id=? AND day BETWEEN ? AND ? ORDER BY day",
-                (
-                    cfg.guild_id,
-                    period_start(selected_day, period).isoformat(),
-                    selected_day.isoformat(),
-                ),
-            ).fetchall()
-            try:
-                period_board = period_snapshot(
-                    [json.loads(row["snapshot"]) for row in saved_days],
-                    selected_day,
-                    cfg.started_day,
-                    period,
-                    selected_game,
-                )
-            except json.JSONDecodeError as exc:
-                raise sqlite3.DatabaseError("Invalid frozen board.") from exc
-            period_board["rows"] = [
-                {
-                    **row,
-                    "user_id": str(row["user_id"]),
-                    "streak": row_streak(summaries, row["user_id"], selected_game),
-                }
-                for row in period_board["rows"]
-            ]
-        # Copy before serialization so frozen SQLite snapshots are never modified.
-        snapshot["rows"] = [
-            {
-                **row,
-                "user_id": str(row["user_id"]),
-                "streak": row_streak(summaries, row["user_id"], selected_game),
-            }
-            for row in snapshot["rows"]
-        ]
+            period_board = period_snapshot(
+                saved_days, selected_day, cfg.started_day, period, selected_game
+            )
+        for board in (snapshot, period_board):
+            if board is not None:
+                board["rows"] = [
+                    {
+                        **row,
+                        "user_id": str(row["user_id"]),
+                        "streak": row_streak(summaries, row["user_id"], selected_game),
+                    }
+                    for row in board["rows"]
+                ]
         counts = db.execute(
             "SELECT game, COUNT(*) AS count FROM submissions "
             "WHERE guild_id=? AND day=? AND voided=0 GROUP BY game",
