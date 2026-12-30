@@ -19,6 +19,8 @@ a results channel or daily thread, paste the text there and look for ✅.
 
 | Command | Prefix example | Purpose |
 | --- | --- | --- |
+| `/rotation` | `!rotation` | View the lineup and next change |
+| `/weekly_ping [enabled]` | `!weekly_ping off` | Check or change Sunday mentions (Manage Server) |
 | `/help`, `/dailyhelp` | `!dailyhelp` | Commands and submission instructions |
 | `/games [day]` | `!games` | Game links |
 | `/leaderboard [day] [game]` | `!lb yesterday sizeitup` | Daily standings |
@@ -68,9 +70,20 @@ cp -n .env.example .env
 ```
 
 Set `DISCORD_BOT_TOKEN` in `.env` using the token from **Bot → Reset Token**.
-Keep it secret and out of Git. Optionally set `DEV_GUILD_ID` to register slash
-commands in one test server. Leave it empty for global registration.
-Prefix commands work in every installed server.
+Keep it secret and out of Git.
+
+### Slash commands on every server
+
+Leave `DEV_GUILD_ID=` empty in production. On startup the bot registers slash
+commands globally for all installed servers, including LpWG. Each server keeps
+its own settings and permissions. Test with `/status`. If commands are missing,
+check **Use Application Commands** in the channel and the app's permissions
+under **Server Settings → Integrations**. Prefix commands such as `!status`
+also work while Discord refreshes its command list.
+
+For development, set `DEV_GUILD_ID` to a test server ID to sync changes only
+there. Existing global commands stay registered. See the
+[deployment guide](SYSTEMD.md#slash-command-registration) when switching scopes.
 
 Set `LPWG_GUILD_ID` in the bot's local `.env` to the Discord server ID that
 should use the gold, compact LpWG panel. Restart the bot after changing it.

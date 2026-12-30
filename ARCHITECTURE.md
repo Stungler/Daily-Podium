@@ -48,7 +48,9 @@ uses short cache entries for repeated requests. Caddy does not route this app's 
 dashboard; Tailscale Funnel forwards directly to its loopback backend.
 `discord.py` uses the bot token from `.env` for an outbound Gateway session and REST
 calls to register commands, read channel history, react, send embeds, and create threads.
-Slash commands sync to `DEV_GUILD_ID` when set, or globally otherwise. Discord does not
+On bee, `DEV_GUILD_ID` is empty and the bot syncs slash commands globally at startup.
+Setting a development guild limits the sync to that guild. Switching scopes leaves
+registrations in the previous scope intact. Discord does not
 call an HTTP endpoint on bee for interactions.
 
 ## From a pasted result to a leaderboard

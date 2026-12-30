@@ -41,6 +41,23 @@ only that unit. The old `data/*.pid` files and `data/*.log` files came from
 manual `nohup` launches; new processes use systemd PIDs and journal logs.
 Do not start a second manual bot alongside the service.
 
+### Slash command registration
+
+Production uses global registration. Leave `DEV_GUILD_ID=` empty in the local
+`.env`. The separate `LPWG_GUILD_ID` selects the panel theme. After changing
+registration scope, restart only the bot and check the latest startup logs.
+
+```sh
+systemctl --user restart daily-podium-bot.service
+journalctl --user -u daily-podium-bot.service --since "2 minutes ago" --no-pager
+```
+
+Look for `Slash commands synced globally` and `Connected as`. Check `/status`
+from an installed server. When moving from test to global registration, check
+for leftover server commands in the former test guild. Verify global replacements
+and review permission overrides before removing duplicate guild registrations.
+See Discord's [application command reference](https://docs.discord.com/developers/interactions/application-commands).
+
 ### Deploying the daily thread guide
 
 Restart the bot with `systemctl --user restart daily-podium-bot.service`.
