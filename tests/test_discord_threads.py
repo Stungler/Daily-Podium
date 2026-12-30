@@ -339,7 +339,7 @@ def test_additive_schema_preserves_old_scores(tmp_path, config):
         assert upgraded.board(100, DAY)["snapshot"] == before
         assert upgraded.details(100, DAY) is None
         assert upgraded.prompt(100, DAY) is None
-        assert upgraded.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 10
+        assert upgraded.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 11
         assert upgraded.mode_for_day(100, DAY) == "thread"
         tomorrow = DAY + timedelta(days=1)
         upgraded.set_result_mode(100, tomorrow, "panel", actor_id=1)
@@ -366,6 +366,8 @@ def test_legacy_server_settings_default_to_english_and_standard(tmp_path):
     store = Store(path)
     try:
         cfg = store.config(100)
+        assert store.weekly_ping_enabled(100)
+        store.set_weekly_ping(100, False, actor_id=1)
         assert cfg.language == "en"
         assert cfg.announcement_style == "standard"
         store.set_presentation(100, actor_id=1, language="de", style="compact")
@@ -373,6 +375,12 @@ def test_legacy_server_settings_default_to_english_and_standard(tmp_path):
         assert store.config(100).announcement_style == "compact"
     finally:
         store.close()
+
+    reopened = Store(path)
+    try:
+        assert not reopened.weekly_ping_enabled(100)
+    finally:
+        reopened.close()
 
 
 def test_prompt_retry_upgrade_preserves_existing_delivery_state(tmp_path, config):
@@ -404,6 +412,6 @@ def test_prompt_retry_upgrade_preserves_existing_delivery_state(tmp_path, config
         assert upgraded.prompt(100, DAY)["retry_at"] is None
         assert upgraded.prompt(100, DAY)["guide_message_id"] is None
         assert upgraded.prompt(100, DAY)["guide_pinned"] == 0
-        assert upgraded.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 10
+        assert upgraded.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 11
     finally:
         upgraded.close()

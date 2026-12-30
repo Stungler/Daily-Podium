@@ -12,6 +12,12 @@ def scoring_label(language: str, mode: str) -> str:
 
 
 PARSER_ERRORS_DE = {
+    "Tradle: paste the daily country result with #puzzle and guesses/6.": (
+        "Tradle: Poste das tägliche Länderrätsel mit #Rätselnummer und Versuchen/6."
+    ),
+    "Travle: paste the daily world result with #puzzle and +score or distance.": (
+        "Travle: Poste das tägliche Welträtsel mit #Rätselnummer und +Wertung oder Entfernung."
+    ),
     "Krillion: paste the daily dive number and a score from 0 to 700.": (
         "Krillion: Poste die Nummer des täglichen Tauchgangs und eine Punktzahl von 0 bis 700."
     ),

@@ -25,6 +25,8 @@ GAME_COLORS = {
     Game.METAZOOA: "🟢",
     Game.WIKI: "🟣",
     Game.KRILLION: "🟡",
+    Game.TRADLE: "📦",
+    Game.TRAVLE: "🧭",
 }
 
 
@@ -130,11 +132,13 @@ def compact_boards(snapshot, *, final, game=None, limit=None, scheduled=False, l
     if game:
         score_heading = (
             phrase(language, "Guesses", "Versuche")
-            if game == Game.METAZOOA
+            if game in (Game.METAZOOA, Game.TRADLE)
             else phrase(language, "Score", "Punkte")
         )
         if game == Game.WIKI:
             score_heading = phrase(language, "Steps · Time", "Schritte · Zeit")
+        if game == Game.TRAVLE:
+            score_heading = phrase(language, "Extra", "Zusatz")
         width = 26 if game == Game.WIKI else 10
         header += f" {score_heading:>{width}}"
     for row in rows:
@@ -144,7 +148,7 @@ def compact_boards(snapshot, *, final, game=None, limit=None, scheduled=False, l
             raw = (
                 (
                     raw_score_label(game, result, language)
-                    if game == Game.WIKI
+                    if game in (Game.WIKI, Game.TRAVLE)
                     else f"{result['score']:,}"
                 )
                 if result["solved"]
@@ -344,7 +348,7 @@ def player_stats_snapshot(
             game_stats["solved"] += 1
             game_stats["score_sum"] += score
             best = game_stats["best"]
-            better_score = best is None or (score < best if game == Game.METAZOOA else score > best)
+            better_score = best is None or (score < best if game.lower_is_better else score > best)
             if game == Game.WIKI:
                 elapsed = entry["elapsed_seconds"]
                 better_score = best is None or (score, elapsed) < (
@@ -414,9 +418,15 @@ def player_stats_embed(stats: dict, display_name: str, language="en") -> discord
             )
         else:
             if data["solved"]:
-                unit = phrase(language, " guesses", " Versuche") if game == Game.METAZOOA else ""
+                unit = (
+                    phrase(language, " guesses", " Versuche")
+                    if game in (Game.METAZOOA, Game.TRADLE)
+                    else ""
+                )
                 average = f"{data['score_sum'] / data['solved']:,.1f}{unit}"
                 best = f"{data['best']:,}{unit}"
+                if game == Game.TRAVLE:
+                    average, best = f"+{average}", f"+{best}"
                 if game == Game.WIKI:
                     unit = phrase(language, " steps", " Schritte")
                     average = f"{data['score_sum'] / data['solved']:,.1f}{unit}"

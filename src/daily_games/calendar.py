@@ -13,6 +13,8 @@ ANCHORS = {
     Game.TIMEGUESSR: 1262,
     Game.SIZE_IT_UP: 96,
     Game.METAZOOA: 1201,
+    Game.TRADLE: (ANCHOR_DAY - date(2022, 3, 6)).days,
+    Game.TRAVLE: 1430,
     Game.KRILLION: (ANCHOR_DAY - KRILLION_FIRST_DAY).days + 1,
 }
 

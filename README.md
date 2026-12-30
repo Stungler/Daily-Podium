@@ -109,11 +109,21 @@ Each day uses three games. The first three below are the default lineup.
 | Metazooa | `metazooa` | Fewest guesses |
 | [The Wiki Game Daily](https://www.thewikigamedaily.com/) | `wikigame` | Fewest steps, then fastest time |
 | [Krillion](https://krillion.io/) | `krillion` | Highest score |
+| [Tradle (countries)](https://oec.world/en/games/tradle-game) | `tradle` | Fewest guesses out of six |
+| [Travle (world)](https://travle.earth/) | `travle` | Fewest extra guesses, with `+0` best |
 
-Use `!rotation` to see the current lineup and scheduled changes. Server admins
-can change the next competition day’s lineup with
-`!rotation set timeguessr sizeitup wikigame` or restore the global lineup with
-`!rotation inherit`.
+Paste the standard daily Share text. Tradle `X/6` and Travle results showing
+countries still to go earn zero points. Travle uses the shared `+N` score.
+Hints and bonus badges do not change the ranking.
+
+Size It Up accepts the puzzle number in the title (`Size It Up #143`) or on its own
+line below the title. Older shares with a date still work.
+
+Use `/rotation` or `!rotation` to see the current lineup and scheduled changes.
+With **Manage Server**, choose three different games for the next competition day,
+for example `/rotation action:set game1:tradle game2:travle game3:sizeitup`.
+Use `/rotation action:inherit` to follow the global lineup again. The prefix equivalents
+are `!rotation set tradle travle sizeitup` and `!rotation inherit`.
 
 The bot owner can use `!rotation_global set timeguessr sizeitup krillion`.
 Changes start on the next date that hasn’t opened on any configured server.
@@ -142,6 +152,17 @@ In `!announcement_style standard`, final boards go to the board channel.
 With `!announcement_style compact`, final standings go in the previous day’s
 thread and the bot updates the pinned parent at 08:05. Style changes apply
 to new thread posts.
+
+### Sunday weekly ping
+
+The weekly ping is on by default for new and existing servers. With **Manage Server**,
+use `/weekly_ping enabled:False` or `!weekly_ping off` to disable it for your server.
+Use `/weekly_ping` to check the setting or `/weekly_ping enabled:True` to re-enable it.
+
+At 20:00 on Sunday in the server’s configured timezone, the bot mentions everyone
+tied for first in the leaderboard channel. It uses Monday through Saturday’s
+final points and Sunday’s results submitted by 20:00. The lead is provisional
+until Sunday closes. If nobody has scored any points, the bot skips the post.
 
 ### Language and corrections
 

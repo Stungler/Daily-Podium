@@ -623,6 +623,7 @@ class DailyGamesBot(commands.Bot):
                         if self.store.mode_for_day(cfg.guild_id, next_day) == "channel":
                             await self.publish_prompt_locked(cfg, next_day, now)
                         day += timedelta(days=1)
+                    await self.publish_weekly_leaders_locked(cfg, active, now)
             except Exception:
                 errors += 1
                 log.exception("Daily scheduling failed for server %s; will retry", cfg.guild_id)
@@ -631,6 +632,57 @@ class DailyGamesBot(commands.Bot):
     @daily_tick.before_loop
     async def before_daily_tick(self):
         await self.wait_until_ready()
+
+    async def publish_weekly_leaders_locked(self, cfg: ServerConfig, day: date, now: datetime):
+        if day.weekday() != 6 or day < cfg.started_day:
+            return
+        due = boundary(day, cfg.timezone, "20:00")
+        if now < due or now.astimezone(due.tzinfo).date() != day:
+            return
+        if not self.store.weekly_ping_enabled(cfg.guild_id):
+            return
+        record = self.store.weekly_announcement(cfg.guild_id, day)
+        if record and record["message_id"] is not None:
+            return
+        channel_id = record["output_channel_id"] if record else cfg.output_channel_id
+        channel = self.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != cfg.guild_id:
+            raise ValueError("Weekly announcement channel is unavailable.")
+        marker = f"Daily Podium · {day} · 20:00"
+        if record:
+            after = datetime.fromisoformat(record["attempted_at"]) - timedelta(seconds=5)
+            async for message in channel.history(limit=None, after=after):
+                if message.author.id == self.user.id and message.content.endswith(marker):
+                    self.store.finish_weekly_announcement(cfg.guild_id, day, message.id)
+                    return
+
+        # Recovery may run late. Recalculate Sunday using only results in by 20:00.
+        snapshots = self.store.finalized_snapshots(
+            cfg.guild_id, day - timedelta(days=6), day - timedelta(days=1)
+        )
+        sunday = [r for r in self.store.results(cfg.guild_id, day) if r.submitted_at <= due]
+        lineup = self.store.rotation(cfg.guild_id).games_on(day)
+        snapshots.append(make_snapshot(sunday, day, cfg, lineup))
+        rows = weekly_snapshot(snapshots, day, cfg.started_day)["rows"]
+        leaders = [discord.Object(id=r["user_id"]) for r in rows if r["rank"] == 1 and r["points"]]
+        if not leaders:
+            return
+        points = rows[0]["points"]
+        title = phrase(
+            cfg.language,
+            f"🏆 **Weekly leaders at 20:00** · {points} pts · provisional",
+            f"🏆 **Wochenspitze um 20 Uhr** · {points} Pkt. · vorläufig",
+        )
+        mentions = " ".join(f"<@{user.id}>" for user in leaders)
+        if not record:
+            self.store.start_weekly_announcement(cfg, day, now)
+        sent = await channel.send(
+            content=f"{title}\n{mentions}\n-# {marker}",
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, roles=False, users=leaders, replied_user=False
+            ),
+        )
+        self.store.finish_weekly_announcement(cfg.guild_id, day, sent.id)
 
     async def publish_locked(self, cfg: ServerConfig, day: date, now: datetime):
         board = self.store.board(cfg.guild_id, day)

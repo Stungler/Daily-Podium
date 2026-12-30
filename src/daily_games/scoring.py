@@ -23,7 +23,7 @@ def better(left: Submission, right: Submission) -> bool:
     if left.game == Game.WIKI:
         assert left.elapsed_seconds is not None and right.elapsed_seconds is not None
         return (left.score, left.elapsed_seconds) < (right.score, right.elapsed_seconds)
-    return left.score < right.score if left.game == Game.METAZOOA else left.score > right.score
+    return left.score < right.score if left.game.lower_is_better else left.score > right.score
 
 
 def leaderboard(results: list[Submission], mode: str = "players_beaten") -> list[Standing]:

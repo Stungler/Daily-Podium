@@ -32,7 +32,7 @@ function gameScore(game, result) {
   if (!result) return "—";
   if (!result.solved) return "Failed";
   if (game === "wikigame") return wikiScore(result);
-  return game === "metazooa" ? `${fmt.format(result.score)} guesses` : fmt.format(result.score);
+  return game === "travle" ? `+${result.score}` : ["metazooa", "tradle"].includes(game) ? `${fmt.format(result.score)} guesses` : fmt.format(result.score);
 }
 function cell(tag, textValue, className) { return el(tag, className, textValue); }
 function streakChip(streak) {

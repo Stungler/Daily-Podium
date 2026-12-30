@@ -37,8 +37,8 @@ ScoringMode = Literal["players_beaten", "placement"]
 ResultMode = Literal["panel", "channel", "thread"]
 Language = Literal["en", "de"]
 AnnouncementStyle = Literal["standard", "compact"]
-NumberedGame = Literal["timeguessr", "sizeitup", "metazooa", "krillion"]
-GameName = Literal["timeguessr", "sizeitup", "metazooa", "wikigame", "krillion"]
+NumberedGame = Literal["timeguessr", "sizeitup", "metazooa", "krillion", "tradle", "travle"]
+GameName = Literal["timeguessr", "sizeitup", "metazooa", "wikigame", "krillion", "tradle", "travle"]
 RotationAction = Literal["show", "set", "inherit"]
 GAME_CHOICES = [app_commands.Choice(name="All games", value="all")] + [
     app_commands.Choice(name=GAME_TITLES[item], value=item.value) for item in Game
@@ -71,8 +71,10 @@ class CompetitionCommands(commands.Cog):
             raise commands.BadArgument(
                 phrase(
                     self.language_for(ctx),
-                    "Choose all, timeguessr, sizeitup, metazooa, wikigame, or krillion.",
-                    "Wähle all, timeguessr, sizeitup, metazooa, wikigame oder krillion.",
+                    "Choose all, timeguessr, sizeitup, metazooa, wikigame, "
+                    "krillion, tradle, or travle.",
+                    "Wähle all, timeguessr, sizeitup, metazooa, wikigame, "
+                    "krillion, tradle oder travle.",
                 )
             ) from exc
         cfg = self.config(ctx)
@@ -139,6 +141,7 @@ class CompetitionCommands(commands.Cog):
                 "`!games [day]` · play links · `!status [day]` · puzzles and deadline\n"
                 "`!rotation` · active games and the next change\n"
                 "`/result_mode` · choose panel, channel, or thread mode (admin)\n"
+                "`/weekly_ping` · Sunday 20:00 leader mentions (admin)\n"
                 "`!language de|en` · server language (admin)\n"
                 "`!announcement_style compact|standard` · posting style (admin)\n"
                 "`!ping` · connection check",
@@ -153,6 +156,7 @@ class CompetitionCommands(commands.Cog):
                 "`!games [day]` · Spiellinks · `!status [day]` · Rätsel und Frist\n"
                 "`!rotation` · aktive Spiele und nächste Änderung\n"
                 "`/result_mode` · Übersicht, Kanal oder Thread wählen (Admin)\n"
+                "`/weekly_ping` · Wochenspitze sonntags um 20 Uhr erwähnen (Admin)\n"
                 "`!language de|en` · Sprache einstellen (Admin)\n"
                 "`!announcement_style compact|standard` · Posting-Stil (Admin)\n"
                 "`!ping` · Verbindung prüfen",
@@ -451,6 +455,30 @@ class CompetitionCommands(commands.Cog):
                 "Today's submissions stay in their current mode.",
                 f"Der Ergebnismodus ist ab {day} **{mode}**. "
                 "Heutige Einreichungen bleiben im bisherigen Modus.",
+            ),
+            ephemeral=True,
+        )
+
+    @commands.hybrid_command(
+        name="weekly_ping", description="Manage Sunday 20:00 mentions for the weekly leaders."
+    )
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    @app_commands.default_permissions(manage_guild=True)
+    async def weekly_ping(self, ctx: commands.Context, enabled: bool | None = None):
+        cfg = self.config(ctx)
+        async with self.bot.guild_locks[cfg.guild_id]:
+            if enabled is not None:
+                self.bot.store.set_weekly_ping(cfg.guild_id, enabled, ctx.author.id)
+            active = self.bot.store.weekly_ping_enabled(cfg.guild_id)
+        channel = f"<#{cfg.output_channel_id}>"
+        await ctx.send(
+            phrase(
+                cfg.language,
+                f"Sunday at 20:00 ({cfg.timezone}): mention provisional weekly leaders in "
+                f"{channel} · **{'on' if active else 'off'}**",
+                f"Sonntags um 20 Uhr ({cfg.timezone}): vorläufige Wochenspitze in "
+                f"{channel} erwähnen · **{'an' if active else 'aus'}**",
             ),
             ephemeral=True,
         )

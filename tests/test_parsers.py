@@ -5,6 +5,18 @@ from daily_games.parsers import parse_message
 
 from .conftest import FAILED_METAZOOA, METAZOOA, SIZEITUP, SIZEITUP_NUMBERED, TIMEGUESSR
 
+SIZEITUP_INLINE = """Size It Up #143
+
+Score: 55/500
+
+⬜⬜⬜⬜⬜ 0
+⬜⬜⬜⬜⬜ 0
+⬜⬜⬜⬜⬜ 6
+🟥🟥⬜⬜⬜ 44
+⬜⬜⬜⬜⬜ 5
+
+https://magnitudle.com/size-it-up"""
+
 
 @pytest.mark.parametrize(
     "text,game,puzzle,score,solved",
@@ -12,6 +24,7 @@ from .conftest import FAILED_METAZOOA, METAZOOA, SIZEITUP, SIZEITUP_NUMBERED, TI
         (TIMEGUESSR, Game.TIMEGUESSR, "1262", 18419, True),
         (SIZEITUP, Game.SIZE_IT_UP, "2026-11-13", 298, True),
         (SIZEITUP_NUMBERED, Game.SIZE_IT_UP, "98", 108, True),
+        (SIZEITUP_INLINE, Game.SIZE_IT_UP, "143", 55, True),
         (METAZOOA, Game.METAZOOA, "1201", 2, True),
         (FAILED_METAZOOA, Game.METAZOOA, "1201", None, False),
     ],
@@ -48,6 +61,9 @@ def test_multiple_games_in_one_message():
         SIZEITUP_NUMBERED.replace("#98", "#0"),
         SIZEITUP_NUMBERED.replace("#98", "#1000001"),
         SIZEITUP_NUMBERED.replace("#98", "#98\n2026-11-15"),
+        SIZEITUP_INLINE.replace("#143", "#143 Pop Culture"),
+        SIZEITUP_INLINE.replace("#143", "#143\n#144"),
+        SIZEITUP_INLINE.replace("#143", "#143\n2026-12-30"),
         METAZOOA.replace("2 guesses", "21 guesses"),
         METAZOOA.replace("I figured it out in 2 guesses!", ""),
         METAZOOA + "\nI was stumped by today's game!",
@@ -73,3 +89,24 @@ def test_extremely_long_number_is_rejected_without_crashing_recovery():
     results, errors = parse_message(TIMEGUESSR.replace("18,419", "9" * 10000))
     assert not results
     assert errors
+
+
+def test_geography_share_examples():
+    text = """#travle #1477 +4 (3 hints)
+🟥✅🟩🟧🟩🟩🟩🟥🟧✅✅✅
+https://travle.earth
+
+
+#Tradle #1760 5/6
+🟩🟩⬜⬜⬜
+🟩🟩🟩🟩⬜
+🟩🟩🟩🟩🟨
+🟩🟩🟩🟩⬜
+🟩🟩🟩🟩🟩
+https://oec.world/en/games/tradle"""
+    results, errors = parse_message(text)
+    assert not errors
+    assert [(r.game, r.puzzle, r.score) for r in results] == [
+        (Game.TRAVLE, "1477", 4),
+        (Game.TRADLE, "1760", 5),
+    ]

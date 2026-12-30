@@ -152,6 +152,8 @@ async def test_slash_game_choices_and_invalid_prefix_game(store):
             "metazooa",
             "wikigame",
             "krillion",
+            "tradle",
+            "travle",
         }
         cog = bot.get_cog("CompetitionCommands")
         with pytest.raises(commands.BadArgument, match="Choose all"):

@@ -84,7 +84,11 @@ def status_embed(
             if game in (Game.TIMEGUESSR, Game.SIZE_IT_UP)
             else ""
         )
-        identity = f"#{puzzle}" if game in (Game.SIZE_IT_UP, Game.KRILLION) else puzzle
+        identity = (
+            f"#{puzzle}"
+            if game in (Game.SIZE_IT_UP, Game.KRILLION, Game.TRADLE, Game.TRAVLE)
+            else puzzle
+        )
         if game == Game.SIZE_IT_UP:
             identity += f" ({day.isoformat()})"
         expected.append(
@@ -315,6 +319,8 @@ def board_embeds(
         Game.METAZOOA: "Zoo",
         Game.WIKI: "Wiki",
         Game.KRILLION: "Krillion",
+        Game.TRADLE: "Tradle",
+        Game.TRAVLE: "Travle",
     }
     games = [
         (Game(item), short_names[Game(item)]) for item in snapshot.get("lineup", DEFAULT_GAMES)

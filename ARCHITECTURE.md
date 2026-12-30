@@ -85,7 +85,7 @@ sequenceDiagram
 New servers default to panel mode. **Submit result** opens a private form.
 The bot checks that the interaction belongs to the current server, channel,
 and daily panel before accepting a submission. Forms and Share messages in
-results channels or daily threads use the same five parsers and scoring rules.
+results channels or daily threads use the same seven parsers and scoring rules.
 Scores are self-reported. For Wiki Game, the bot
 checks the start and target against the official route for the competition date.
 `calendar.py` maps numbered puzzles to competition dates and applies the guild's
@@ -96,7 +96,8 @@ For recognized Share messages, the bot also suppresses link previews when it has
 Manage Messages in the results channel; it does not edit the player's text.
 
 Each guild's standings are independent. `scoring.py` ranks TimeGuessr, Size It Up, and Krillion
-by higher score, Metazooa by fewer guesses, and Wiki Game by fewer steps with time as
+by higher score, Metazooa and Tradle by fewer guesses, Travle by fewer extra guesses,
+and Wiki Game by fewer steps with time as
 the tiebreaker. The guild's scoring rule turns those ranks into points.
 `presentation.py` turns those results into a plain snapshot.
 `discord_views.py` formats that snapshot as Discord embeds. `/myday`, weekly/monthly
@@ -144,6 +145,13 @@ For a midnight cutoff in `Europe/Berlin`, the posting schedule is as follows.
 4. `/status` reads TimeGuessr's live next-reset timer for its response. The timer and
    current puzzle number come from TimeGuessr over HTTPS. If its page cannot be read,
    the bot uses a general reset warning and still sends the links post.
+
+Unless a server disables `/weekly_ping`, the scheduler posts the provisional weekly
+leaders on Sunday at 20:00 local time after message recovery. It uses frozen
+Monday–Saturday points and scores Sunday as of 20:00. Tied leaders with positive
+points are the only allowed mentions. The `weekly_announcements` table tracks
+attempts and message IDs. Retries check the original channel for the dated
+bot message before sending again. Missed posts expire at local midnight.
 
 For other guild cutoffs, the final board is due five minutes after their configured
 cutoff. Channel-mode links post no earlier than 08:05 in that guild's timezone and

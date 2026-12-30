@@ -9,7 +9,7 @@ from daily_games.bot import CompetitionCommands, DailyGamesBot
 from daily_games.calendar import active_day
 from daily_games.discord_views import MAUVE
 from daily_games.embeds import compact_announcement_embed
-from daily_games.models import Game
+from daily_games.models import Game, Submission
 from daily_games.presentation import make_snapshot
 from daily_games.public_links import configure, leaderboard_links
 
@@ -829,3 +829,73 @@ async def test_panel_theme_is_independent_of_language(
         "Live-Rangliste",
     ]
     assert rows[1]["components"][2]["emoji"]["name"] == "🏆"
+
+
+@pytest.mark.parametrize("send_timeout", [False, True])
+async def test_sunday_leaders_ping_once(thread_server, store, config, send_timeout):
+    bot, board = thread_server.bot, thread_server.board
+    due = datetime(2026, 11, 15, 19, tzinfo=UTC)  # 20:00 Berlin
+    day = due.date()
+    publish = bot.publish_weekly_leaders_locked
+    await publish(config, day, due)
+    board.send.assert_not_awaited()
+
+    def play(user, when, score):
+        return Submission(
+            config.guild_id,
+            user,
+            str(user),
+            Game.SIZE_IT_UP,
+            str(when.date()),
+            when.date(),
+            score,
+            True,
+            user,
+            200,
+            when,
+        )
+
+    # Saturday's frozen winner ties Sunday's winner. A later submission cannot change the ping.
+    saturday = day - timedelta(days=1)
+    prior = play(1, due - timedelta(days=1), 150)
+    store.freeze(config.guild_id, saturday, board.id, make_snapshot([prior], saturday, config))
+    store.insert(play(2, due - timedelta(minutes=1), 200))
+    store.insert(play(3, due + timedelta(minutes=1), 500))
+    await publish(config, day, due - timedelta(seconds=1))
+    store.set_weekly_ping(config.guild_id, False, 1)
+    await publish(config, day, due)
+    board.send.assert_not_awaited()
+    store.set_weekly_ping(config.guild_id, True, 1)
+    now = due + timedelta(minutes=3)
+    if send_timeout:
+        board.send.side_effect = TimeoutError
+        with pytest.raises(TimeoutError):
+            await publish(config, day, now)
+        thread_server.state.board_messages.append(
+            SimpleNamespace(
+                id=discord.utils.time_snowflake(now),
+                author=bot.user,
+                content=board.send.await_args.kwargs["content"],
+            )
+        )
+    await publish(config, day, now)
+    await publish(config, day, now + timedelta(seconds=30))
+    board.send.assert_awaited_once()
+    kwargs = board.send.await_args.kwargs
+    assert "<@1> <@2>" in kwargs["content"] and "<@3>" not in kwargs["content"]
+    assert "provisional" in kwargs["content"]
+    allowed = kwargs["allowed_mentions"]
+    assert [user.id for user in allowed.users] == [1, 2]
+    assert not allowed.everyone and not allowed.roles
+    assert store.weekly_announcement(config.guild_id, day)["message_id"]
+
+
+async def test_weekly_ping_admin_toggle(thread_server, store, config):
+    cog = CompetitionCommands(thread_server.bot)
+    ctx = SimpleNamespace(guild=thread_server.guild, author=SimpleNamespace(id=1), send=AsyncMock())
+    assert cog.weekly_ping.app_command.default_permissions.manage_guild
+    assert store.weekly_ping_enabled(config.guild_id)
+    for enabled in (False, None, True):
+        await cog.weekly_ping.callback(cog, ctx, enabled)
+        assert store.weekly_ping_enabled(config.guild_id) is (enabled is True)
+        assert ctx.send.await_args.kwargs["ephemeral"]

@@ -9,6 +9,12 @@ class Game(StrEnum):
     METAZOOA = "metazooa"
     WIKI = "wikigame"
     KRILLION = "krillion"
+    TRADLE = "tradle"
+    TRAVLE = "travle"
+
+    @property
+    def lower_is_better(self) -> bool:
+        return self in (Game.METAZOOA, Game.WIKI, Game.TRADLE, Game.TRAVLE)
 
 
 DEFAULT_GAMES = (Game.TIMEGUESSR, Game.SIZE_IT_UP, Game.METAZOOA)
@@ -20,6 +26,8 @@ GAME_TITLES = {
     Game.METAZOOA: "Metazooa",
     Game.WIKI: "The Wiki Game Daily",
     Game.KRILLION: "Krillion",
+    Game.TRADLE: "Tradle",
+    Game.TRAVLE: "Travle",
 }
 
 GAME_URLS = {
@@ -28,6 +36,8 @@ GAME_URLS = {
     Game.METAZOOA: "https://metazooa.com/play/daily",
     Game.WIKI: "https://www.thewikigamedaily.com/",
     Game.KRILLION: "https://krillion.io/",
+    Game.TRADLE: "https://oec.world/en/games/tradle-game",
+    Game.TRAVLE: "https://travle.earth/",
 }
 
 

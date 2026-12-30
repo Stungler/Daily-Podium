@@ -77,7 +77,7 @@ function render(data) {
     const row = node("tr"); const rank = node("td"); rank.append(node("span", `rank${entry.rank === 1 ? " top" : ""}`, entry.rank)); row.append(rank);
     const playerCell = node("td"); const player = node("div", "player"); const initials = entry.name.trim().split(/\s+/u).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase() || "?";
     player.append(node("span", `avatar tone-${index % 4}`, initials), node("span", "player-name", entry.name)); const streak = streakChip(entry.streak); if (streak) player.append(streak); player.title = entry.name; playerCell.append(player); row.append(playerCell);
-    games.forEach((game) => { const result = entry.games[game]; const score = node("td", "score"); const label = !result ? "—" : !result.solved ? "Failed" : game === "wikigame" ? wikiScore(result) : game === "metazooa" ? `${fmt.format(result.score)} guesses` : fmt.format(result.score); score.append(node("span", result ? "" : "muted", label)); if (result) score.append(node("span", "points", `+${result.points}`)); row.append(score); });
+    games.forEach((game) => { const result = entry.games[game]; const score = node("td", "score"); const label = !result ? "—" : !result.solved ? "Failed" : game === "wikigame" ? wikiScore(result) : game === "travle" ? `+${result.score}` : ["metazooa", "tradle"].includes(game) ? `${fmt.format(result.score)} guesses` : fmt.format(result.score); score.append(node("span", result ? "" : "muted", label)); if (result) score.append(node("span", "points", `+${result.points}`)); row.append(score); });
     const total = node("td", "total", fmt.format(entry.total)); total.append(node("span", "", "pts")); row.append(total); return row;
   }));
   $("empty").hidden = board.rows.length > 0;

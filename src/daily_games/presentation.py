@@ -67,7 +67,9 @@ def raw_score_label(game: Game, result: dict, language: str = "en") -> str:
             return f"{score} {steps}"
         minutes, seconds = divmod(elapsed, 60)
         return f"{score} {steps} · {minutes}:{seconds:02d}"
-    if game == Game.METAZOOA:
+    if game == Game.TRAVLE:
+        return f"+{score}"
+    if game in (Game.METAZOOA, Game.TRADLE):
         return phrase(language, f"{score} guesses", f"{score} Versuche")
     return f"{score:,}"
 

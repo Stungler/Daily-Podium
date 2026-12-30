@@ -77,6 +77,14 @@ class Store:
                 FOREIGN KEY(guild_id, day) REFERENCES boards(guild_id, day)
             );
             INSERT OR IGNORE INTO schema_version VALUES (2);
+            CREATE TABLE IF NOT EXISTS weekly_announcements (
+                guild_id INTEGER NOT NULL REFERENCES servers(guild_id),
+                day TEXT NOT NULL,
+                output_channel_id INTEGER NOT NULL,
+                attempted_at TEXT NOT NULL,
+                message_id INTEGER,
+                PRIMARY KEY(guild_id, day)
+            );
             CREATE TABLE IF NOT EXISTS daily_prompts (
                 guild_id INTEGER NOT NULL REFERENCES servers(guild_id),
                 day TEXT NOT NULL,
@@ -132,6 +140,8 @@ class Store:
         # Upgrade installs that created daily_prompts before retry scheduling existed.
         prompt_columns = {row[1] for row in self.db.execute("PRAGMA table_info(daily_prompts)")}
         server_columns = {row[1] for row in self.db.execute("PRAGMA table_info(servers)")}
+        if "weekly_ping" not in server_columns:
+            self.db.execute("ALTER TABLE servers ADD COLUMN weekly_ping INTEGER NOT NULL DEFAULT 1")
         if "language" not in server_columns:
             self.db.execute("ALTER TABLE servers ADD COLUMN language TEXT NOT NULL DEFAULT 'en'")
         if "announcement_style" not in server_columns:
@@ -176,6 +186,7 @@ class Store:
                 self.db.execute("INSERT INTO result_modes SELECT * FROM previous_result_modes")
                 self.db.execute("DROP TABLE previous_result_modes")
                 self.db.execute("INSERT INTO schema_version VALUES (10)")
+        self.db.execute("INSERT OR IGNORE INTO schema_version VALUES (11)")
         self.db.commit()
 
     def close(self):
@@ -422,6 +433,41 @@ class Store:
         with self.db:
             self.db.execute(
                 "UPDATE boards SET message_id=? WHERE guild_id=? AND day=?",
+                (message_id, guild_id, day.isoformat()),
+            )
+
+    def weekly_ping_enabled(self, guild_id: int) -> bool:
+        return bool(
+            self.db.execute(
+                "SELECT weekly_ping FROM servers WHERE guild_id=?", (guild_id,)
+            ).fetchone()[0]
+        )
+
+    def set_weekly_ping(self, guild_id: int, enabled: bool, actor_id: int):
+        with self.db:
+            self.db.execute(
+                "UPDATE servers SET weekly_ping=? WHERE guild_id=?", (enabled, guild_id)
+            )
+            self._audit(guild_id, actor_id, "weekly_ping", str(enabled))
+
+    def weekly_announcement(self, guild_id: int, day: date) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM weekly_announcements WHERE guild_id=? AND day=?",
+            (guild_id, day.isoformat()),
+        ).fetchone()
+
+    def start_weekly_announcement(self, cfg: ServerConfig, day: date, now: datetime):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO weekly_announcements(guild_id, day, output_channel_id, attempted_at) "
+                "VALUES (?, ?, ?, ?)",
+                (cfg.guild_id, day.isoformat(), cfg.output_channel_id, now.isoformat()),
+            )
+
+    def finish_weekly_announcement(self, guild_id: int, day: date, message_id: int):
+        with self.db:
+            self.db.execute(
+                "UPDATE weekly_announcements SET message_id=? WHERE guild_id=? AND day=?",
                 (message_id, guild_id, day.isoformat()),
             )
 

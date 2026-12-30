@@ -247,3 +247,51 @@ async def test_global_change_waits_for_date_not_open_on_any_server(store, config
         await cog.rotation_global.callback(cog, ctx, "set", "timeguessr", "sizeitup", "wikigame")
         assert store.rotation().games_on(date(2026, 11, 20)) == DEFAULT_GAMES
         assert store.rotation().games_on(date(2026, 11, 21)) == WIKI_LINEUP
+
+
+GEOGRAPHY_DAY = date(2026, 12, 30)
+TRADLE = "#Tradle #1760 2/6\n🟩🟩🟨⬜⬜\n🟩🟩🟩🟩🟩\nhttps://oec.world/en/games/tradle"
+TRAVLE = "#travle #1477 +0 (Perfekt)\n✅✅✅✅✅✅✅✅\nhttps://travle.earth/"
+
+
+def test_geography_rotation(store, config):
+    lineup = (Game.TRADLE, Game.TRAVLE, Game.SIZE_IT_UP)
+    day = GEOGRAPHY_DAY
+    assert submit(store, config, TRAVLE, day).status == "inactive"
+    store.set_rotation(config.guild_id, day, lineup, actor_id=1)
+    parsed, errors = parse_message(TRADLE + "\n\n" + TRAVLE)
+    assert not errors
+    assert [(r.game, r.puzzle, r.score) for r in parsed] == [
+        (Game.TRADLE, "1760", 2),
+        (Game.TRAVLE, "1477", 0),
+    ]
+    for share, slower, failure in [
+        (TRADLE, TRADLE.replace("2/6", "6/6"), TRADLE.replace("2/6", "X/6")),
+        (TRAVLE, "#travle #1477 +1 (🎌) (1 Hinweis)", "#travle #1477 (2 away) (3 hints)"),
+    ]:
+        assert submit(store, config, share, day, 1).status == "accepted"
+        assert submit(store, config, slower, day, 2).status == "accepted"
+        assert submit(store, config, failure, day, 3).status == "accepted"
+        assert submit(store, config, share, day + timedelta(days=1), 4).status == "old"
+    snapshot = make_snapshot(store.results(config.guild_id, day), day, config, lineup)
+    assert [r["total"] for r in snapshot["rows"]] == [6, 4, 0]
+    assert snapshot["rows"][2]["games"]["travle"]["solved"] is False
+    assert "+0" in compact_boards(snapshot, final=False, game=Game.TRAVLE)[0].description
+
+
+@pytest.mark.parametrize(
+    "share",
+    [
+        "#Tradle #1760 0/6",
+        "#Tradle #1760 7/6",
+        "#Tradle #1760 2/5",
+        "#Tradle 🇺🇸 States #1760 2/6",
+        "#travle_usa #1477 +0",
+        "#travle #1477 +9",
+        "#travle #1477 +1 (Perfect)",
+        "#travle #1477 (hard mode) +0",
+        "#travle #1477 +0 (1 away)",
+    ],
+)
+def test_invalid_geography_shares(share):
+    assert not parse_message(share)[0]

@@ -15,7 +15,7 @@ class ParseError(ValueError):
 # Splitting on game headers allows one message to contain several pasted results.
 HEADER = re.compile(
     r"(?im)^[^\w\n]*(?:TimeGuessr\s*#|(?:Magnitudle\s*[—–-]\s*)?Size It Up\b|"
-    r"Animal\s*#|Krillion[ \t]+#)"
+    r"Animal\s*#|(?:Krillion|Tradle|Travle)[ \t]+#)"
 )
 INTEGER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 WIKI_SHARE = re.compile(
@@ -48,16 +48,21 @@ def _timeguessr(text: str) -> ParsedResult:
 
 
 def _sizeitup(text: str) -> ParsedResult:
-    if not re.search(
-        r"^(?:Magnitudle\s*[—–-]\s*)?Size It Up\s*$", text, re.IGNORECASE | re.MULTILINE
-    ):
+    header = re.search(
+        r"^(?:Magnitudle\s*[—–-]\s*)?Size It Up(?:[ \t]+#[ \t]*(\d+))?[ \t]*$",
+        text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    if not header:
         raise ParseError("Only standard Size It Up is supported, not other variants.")
     date_match = re.search(r"^\s*(\d{4}-\d{2}-\d{2})\s*$", text, re.MULTILINE)
-    number_match = re.search(r"^\s*#\s*(\d+)\s*$", text, re.MULTILINE)
+    numbers = re.findall(r"^\s*#\s*(\d+)\s*$", text, re.MULTILINE)
+    if header[1]:
+        numbers.append(header[1])
     score_match = re.search(r"^\s*Score:\s*(\d+)\s*/\s*(\d+)\s*$", text, re.MULTILINE)
-    if not (date_match or number_match) or not score_match:
+    if not (date_match or numbers) or not score_match:
         raise ParseError("Size It Up: include a date or #puzzle and 'Score: number/500'.")
-    if date_match and number_match:
+    if len(numbers) > 1 or (date_match and numbers):
         raise ParseError("Size It Up: include only one puzzle date or number.")
     if date_match:
         try:
@@ -65,7 +70,7 @@ def _sizeitup(text: str) -> ParsedResult:
         except ValueError as exc:
             raise ParseError("Size It Up: invalid puzzle date.") from exc
     else:
-        number = int(number_match[1])
+        number = int(numbers[0])
         if not 1 <= number <= 1000000:
             raise ParseError("Size It Up: puzzle number is outside the allowed range.")
         puzzle = str(number)
@@ -105,6 +110,34 @@ def _krillion(text: str) -> ParsedResult:
     if puzzle == 0 or score > 700:
         raise ParseError(KRILLION_ERROR)
     return ParsedResult(Game.KRILLION, str(puzzle), score)
+
+
+def _tradle(text: str) -> ParsedResult:
+    match = re.fullmatch(
+        r"#?Tradle[ \t]+#([1-9][0-9]{0,5})[ \t]+([1-6X])/6(?:[ \t]+[🙈🌀])?",
+        text.splitlines()[0].strip(),
+        re.I,
+    )
+    if not match:
+        raise ParseError("Tradle: paste the daily country result with #puzzle and guesses/6.")
+    score = int(match[2]) if match[2].isdigit() else None
+    return ParsedResult(Game.TRADLE, match[1], score, solved=score is not None)
+
+
+def _travle(text: str) -> ParsedResult:
+    match = re.fullmatch(
+        r"#?travle\s+#([1-9][0-9]{0,5})\s+"
+        r"(?:\+([0-8])|\([1-9][0-9]? (?:away|entfernt)\))"
+        r"(?:\s+\([🎌📝]\))?(?:\s+\((Perfect|Perfekt|[1-3] (?:hints?|Hinweise?))\))?",
+        text.splitlines()[0].strip(),
+        re.I,
+    )
+    if not match or (match[3] and match[3][0].isalpha() and match[2] != "0"):
+        raise ParseError(
+            "Travle: paste the daily world result with #puzzle and +score or distance."
+        )
+    score = int(match[2]) if match[2] is not None else None
+    return ParsedResult(Game.TRAVLE, match[1], score, solved=score is not None)
 
 
 def parse_message(content: str) -> tuple[list[ParsedResult], list[str]]:
@@ -150,6 +183,10 @@ def parse_message(content: str) -> tuple[list[ParsedResult], list[str]]:
             if "size it up" in title
             else _krillion
             if "krillion" in title
+            else _tradle
+            if "tradle" in title
+            else _travle
+            if "travle" in title
             else _metazooa
         )
         try:
